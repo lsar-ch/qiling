@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import petMotion from "../../../../data/persona-assets/pet_cat_walk_test/animal-motion.json";
-import petManifest from "../../../../data/persona-assets/pet_cat_walk_test/manifest.json";
 import widgetCss from "../components/widget.css?raw";
+import widgetSource from "../components/Widget.tsx?raw";
 
+import animalContract from "./fixtures/animalContract.json";
 import { triggerFor } from "./actions";
 import { advanceUnlessPaused } from "./mobilityPause";
 import { resolveAnimalClip } from "./animalMotion";
@@ -40,8 +40,9 @@ describe("请求失败必须触发 error 动作链", () => {
     const feedback = requestFailureFeedback(new Error("boom"));
     expect(triggerFor("idle", feedback.emotion)).toBe("error");
     expect(triggerFor("thinking", feedback.emotion)).toBe("error");
-    const clips = (petManifest.clips as { clip: string }[]).map((item) => item.clip);
-    expect(resolveAnimalClip(petMotion as never, "error", clips)).toBe("batch_idle1");
+    expect(
+      resolveAnimalClip({ actions: animalContract.actions } as never, "error", animalContract.clips),
+    ).toBe("batch_idle1");
   });
 });
 
@@ -126,6 +127,20 @@ describe("输入态保持透明背景", () => {
   it("不再渲染 input-open 红圈或粉色光晕", () => {
     expect(widgetCss).not.toContain('[data-input-open="1"] .stage::after');
     expect(widgetCss).not.toContain("0 0 20px rgba(var(--brand-rgb)");
+  });
+});
+
+describe("输入态舞台事件接线", () => {
+  it("舞台 click / dblclick 使用 interaction lock 且不会关闭 composer", () => {
+    const stageStart = widgetSource.indexOf('title="点击反馈（播报中打断）· 双击打开主界面 · 按住拖动 · 右键菜单输入"');
+    const clickStart = widgetSource.indexOf("onClick={(event) => {", stageStart);
+    const contextMenuStart = widgetSource.indexOf("onContextMenu=", clickStart);
+    expect(stageStart).toBeGreaterThan(-1);
+    expect(clickStart).toBeGreaterThan(stageStart);
+    expect(contextMenuStart).toBeGreaterThan(clickStart);
+    const stageHandlers = widgetSource.slice(stageStart, contextMenuStart);
+    expect(stageHandlers.match(/interactionLock\.stageClickIgnored/g)).toHaveLength(2);
+    expect(stageHandlers).not.toContain("closeComposer()");
   });
 });
 

@@ -712,6 +712,8 @@ _VRM_TRIGGERS = {
 # 共享动作库：同性别/同物种的角色共用一套，不落各自目录（动物线走 2D 表，不进这里）。
 _MOTION_VARIANTS = {"male", "female"}
 _IMPORT3D_MAX_BYTES = 300 * 1024 * 1024
+_IMPORT3D_MAX_ENTRIES = 64
+_IMPORT3D_MAX_COMPRESSION_RATIO = 1000
 
 
 @router.post("/personas/{persona_id}/import3d")
@@ -734,7 +736,28 @@ async def import_persona_3d(persona_id: str, request: Request) -> dict[str, Any]
     avatar_suffix = ".png"
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            for info in zf.infolist():
+            infos = zf.infolist()
+            if len(infos) > _IMPORT3D_MAX_ENTRIES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"资产包条目数超过 {_IMPORT3D_MAX_ENTRIES} 上限",
+                )
+            total_uncompressed = 0
+            for info in infos:
+                if info.is_dir():
+                    continue
+                if info.file_size > _IMPORT3D_MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="资产包单个文件解压后超过 300MB 上限")
+                total_uncompressed += info.file_size
+                if total_uncompressed > _IMPORT3D_MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="资产包解压后总大小超过 300MB 上限")
+                if (
+                    info.compress_size > 0
+                    and info.file_size
+                    > info.compress_size * _IMPORT3D_MAX_COMPRESSION_RATIO
+                ):
+                    raise HTTPException(status_code=413, detail="资产包存在异常压缩比")
+            for info in infos:
                 if info.is_dir():
                     continue
                 name = PurePosixPath(info.filename)

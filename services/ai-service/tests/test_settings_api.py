@@ -737,6 +737,55 @@ def test_import3d_rejects_non_spec_vrm(tmp_path: Path, monkeypatch) -> None:
         assert "VRMA" in resp.json()["detail"]
 
 
+def test_import3d_rejects_high_compression_ratio(tmp_path: Path, monkeypatch) -> None:
+    import zipfile
+
+    monkeypatch.setenv("QILING_HOME", str(tmp_path))
+    (tmp_path / "config" / "personas").mkdir(parents=True)
+    shutil.copyfile(PROJECT_ROOT / "config" / "agents.yaml", tmp_path / "config" / "agents.yaml")
+    (tmp_path / "config" / "personas" / "hero.yaml").write_text(
+        "id: hero\nname: 测试\nkind: assistant\navatar: ''\n",
+        encoding="utf-8",
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("pack/model.vrm", b"\0" * (4 * 1024 * 1024))
+    buf.seek(0)
+
+    with TestClient(create_app(load_settings())) as client:
+        resp = client.post(
+            "/api/personas/hero/import3d",
+            files={"file": ("bomb.zip", buf, "application/zip")},
+        )
+        assert resp.status_code == 413
+        assert resp.json()["detail"] == "资产包存在异常压缩比"
+
+
+def test_import3d_rejects_too_many_entries(tmp_path: Path, monkeypatch) -> None:
+    import zipfile
+
+    monkeypatch.setenv("QILING_HOME", str(tmp_path))
+    (tmp_path / "config" / "personas").mkdir(parents=True)
+    shutil.copyfile(PROJECT_ROOT / "config" / "agents.yaml", tmp_path / "config" / "agents.yaml")
+    (tmp_path / "config" / "personas" / "hero.yaml").write_text(
+        "id: hero\nname: 测试\nkind: assistant\navatar: ''\n",
+        encoding="utf-8",
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for index in range(65):
+            zf.writestr(f"pack/extra-{index}.txt", b"")
+    buf.seek(0)
+
+    with TestClient(create_app(load_settings())) as client:
+        resp = client.post(
+            "/api/personas/hero/import3d",
+            files={"file": ("many.zip", buf, "application/zip")},
+        )
+        assert resp.status_code == 413
+        assert resp.json()["detail"] == "资产包条目数超过 64 上限"
+
+
 def test_persona_motions_roundtrip(tmp_path: Path, monkeypatch) -> None:
     """动作实验室：2D 动作覆盖与 3D VRMA 参数可保存、回显，并落到角色卡。"""
     import yaml as yaml_lib

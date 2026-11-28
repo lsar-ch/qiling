@@ -624,7 +624,7 @@ fn backup_data(state: State<'_, ChildState>) -> Result<String, String> {
 /// 重启 AI 服务：只杀自己子进程，不扫端口杀别人，然后拉起新进程。
 #[tauri::command]
 fn restart_ai_service(app: AppHandle, state: State<'_, ChildState>) -> Result<String, String> {
-    // 仅终止自己的子进程，不调用 kill_listeners_on_port。
+    // 仅终止自己的子进程，不扫端口杀其他进程。
     {
         if let Some(child_state) = app.try_state::<ChildState>() {
             if let Ok(mut shared) = child_state.0.lock() {
@@ -715,8 +715,6 @@ fn kill_child(app: &AppHandle) {
                 }
                 let _ = child.kill();
                 let _ = child.wait();
-                #[cfg(not(target_os = "windows"))]
-                kill_listeners_on_port(SERVICE_PORT);
             }
         }
     }
@@ -787,24 +785,6 @@ fn os_info() -> &'static str {
         "Linux"
     } else {
         "unknown"
-    }
-}
-
-
-/// 端口兜底：回收仍在监听本项目服务端口的进程（uvicorn 偶发漏网时）。
-/// 只作用于 127.0.0.1 的该端口，不触碰其它程序。
-#[cfg(not(target_os = "windows"))]
-fn kill_listeners_on_port(port: u16) {
-    let endpoint = format!("TCP:127.0.0.1:{port}");
-    let output = match Command::new("/usr/sbin/lsof")
-        .args(["-t", "-i", &endpoint, "-sTCP:LISTEN"])
-        .output()
-    {
-        Ok(value) => value,
-        Err(_) => return,
-    };
-    for pid in String::from_utf8_lossy(&output.stdout).split_whitespace() {
-        let _ = Command::new("/bin/kill").args(["-TERM", pid]).output();
     }
 }
 

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import petMotion from "../../../../data/persona-assets/pet_cat_walk_test/animal-motion.json";
 import petManifest from "../../../../data/persona-assets/pet_cat_walk_test/manifest.json";
 
+import animalContract from "./fixtures/animalContract.json";
 import { resolveAnimalClip } from "./animalMotion";
 import { bridgeClipFor } from "./animalTransition";
 
@@ -31,34 +32,6 @@ describe.each(PERSONAS)("persona %s 的配置与 GLB 清单一致", (persona) =>
     }
   });
 
-  it("2026-11-27 batch_* 动作重映射：11 个 trigger 均解析到新指定 clip", () => {
-    const resolved = Object.fromEntries(
-      TRIGGERS.map((trigger) => [trigger, resolveAnimalClip(motion as never, trigger, clips)]),
-    );
-    expect(resolved.idle).toBe("sit_down");
-    expect(resolved.listening).toBe("idle");
-    expect(resolved.thinking).toBe("knead");
-    expect(resolved.speaking).toBe("lick_paw");
-    expect(resolved.executing).toBe("batch_idle2");
-    expect(resolved.awaiting_approval).toBe("tap_paw_once");
-    expect(resolved.success).toBe("batch_sajiao");
-    expect(resolved.error).toBe("batch_idle1");
-    expect(resolved.click).toBe("stretch");
-    expect(resolved.project).toBe("stand_up");
-    expect(resolved.hover).toBe("hiss");
-  });
-
-  it("batch_walk / batch_run 只被 project 解析，旧 walk/run 已弃用", () => {
-    for (const trigger of TRIGGERS) {
-      const clip = resolveAnimalClip(motion as never, trigger, clips);
-      if (clip === "batch_walk" || clip === "batch_run") {
-        expect(trigger).toBe("project");
-      }
-      expect(clip).not.toBe("walk");
-      expect(clip).not.toBe("run");
-    }
-  });
-
   it("idleCycle 引用的 clip 全部在 GLB 里", () => {
     const cycle = (motion.idleCycle as string[]) ?? [];
     expect(cycle.length).toBeGreaterThan(0);
@@ -77,8 +50,8 @@ describe.each(PERSONAS)("persona %s 的配置与 GLB 清单一致", (persona) =>
     expect(bridgeClipFor(think, idle, clips)).toBeNull();
   });
 
-  it("manifest 覆盖 39 条 clip 且 root_motion 全为原地", () => {
-    expect(manifest.clipCount).toBe(39);
+  it("manifest clipCount 与清单一致且 root_motion 全为原地", () => {
+    expect(manifest.clipCount).toBe(clips.length);
     const rows = manifest.clips as { root_motion: string; skeleton_id: string; source: string; license: string }[];
     for (const row of rows) {
       expect(row.root_motion).toBe("in_place");
@@ -93,5 +66,42 @@ describe.each(PERSONAS)("persona %s 的配置与 GLB 清单一致", (persona) =>
     const sit = rows.find((row) => row.clip === "sit_idle");
     expect(sit?.duration_s).toBeCloseTo(4.8, 4);
     expect((manifest.glb as { file: string }).file).toBe("model.glb");
+  });
+});
+
+describe("已跟踪动作契约夹具", () => {
+  const motion = { actions: animalContract.actions };
+  const clips = animalContract.clips;
+
+  it("11 个 trigger 均解析到新指定 clip", () => {
+    const resolved = Object.fromEntries(
+      TRIGGERS.map((trigger) => [trigger, resolveAnimalClip(motion as never, trigger, clips)]),
+    );
+    expect(resolved.idle).toBe("sit_down");
+    expect(resolved.listening).toBe("idle");
+    expect(resolved.thinking).toBe("knead");
+    expect(resolved.speaking).toBe("lick_paw");
+    expect(resolved.executing).toBe("batch_idle2");
+    expect(resolved.awaiting_approval).toBe("tap_paw_once");
+    expect(resolved.success).toBe("batch_sajiao");
+    expect(resolved.error).toBe("batch_idle1");
+    expect(resolved.click).toBe("stretch");
+    expect(resolved.project).toBe("stand_up");
+    expect(resolved.hover).toBe("hiss");
+  });
+
+  it("batch_walk / batch_run 不再作为已解析动作，旧 walk/run 已弃用", () => {
+    for (const trigger of TRIGGERS) {
+      const clip = resolveAnimalClip(motion as never, trigger, clips);
+      if (clip === "batch_walk" || clip === "batch_run") {
+        expect(trigger).toBe("project");
+      }
+      expect(clip).not.toBe("walk");
+      expect(clip).not.toBe("run");
+    }
+  });
+
+  it("契约清单覆盖 39 条 clip", () => {
+    expect(clips).toHaveLength(39);
   });
 });

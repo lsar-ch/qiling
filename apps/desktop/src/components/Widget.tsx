@@ -2146,11 +2146,7 @@ export default function Widget() {
             event.stopPropagation();
             return;
           }
-          // 输入态点舞台 = 关闭输入框；草稿留在 composer 组件状态里，且不触发 click 动作。
-          if (inputOpenRef.current) {
-            closeComposer();
-            return;
-          }
+          if (interactionLock.stageClickIgnored) return;
           playTrigger("click");
           // 播报中点击 = 打断当前语音（与主界面 ⏹ 停止等价）
           if (speakingRef.current) {
@@ -2173,10 +2169,7 @@ export default function Widget() {
             event.stopPropagation();
             return;
           }
-          if (inputOpenRef.current) {
-            closeComposer();
-            return;
-          }
+          if (interactionLock.stageClickIgnored) return;
           void openMainUiManual("chat");
         }}
         onContextMenu={(e) => {
