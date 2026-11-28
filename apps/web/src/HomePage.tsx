@@ -7,6 +7,8 @@ import {
   Activity,
   Radio,
   ArrowRight,
+  Volume2,
+  Bot,
 } from "lucide-react";
 import type {
   AgentInfo,
@@ -53,6 +55,31 @@ function greeting(): string {
   return "晚上好";
 }
 
+/** 事件类型 → 中文标签（用于首页「最近动态」，未收录的回退到原始 event_type）。 */
+const EVENT_LABEL_ZH: Record<string, string> = {
+  "conversation.input": "收到新输入",
+  "conversation.transcript": "语音转写完成",
+  "conversation.response": "生成回复",
+  "conversation.completed": "对话完成",
+  "speech.started": "开始聆听",
+  "speech.stopped": "语音播报结束",
+  "speech.interrupted": "语音已打断",
+  "task.classified": "任务已分类",
+  "task.started": "任务开始执行",
+  "task.progress": "任务进度更新",
+  "task.approval_required": "任务等待授权",
+  "task.completed": "任务执行完成",
+  "task.failed": "任务执行失败",
+  "task.cancelled": "任务已取消",
+  "project.blocked": "项目节点阻塞",
+  "project.milestone": "项目里程碑达成",
+  "reminder.triggered": "提醒已触发",
+  "widget.activity": "挂件活动",
+  "memory.created": "记忆已创建",
+  "memory.updated": "记忆已更新",
+  "system.health": "服务健康检查",
+};
+
 const QUICK = [
   { label: "项目", icon: FolderKanban, target: "project" },
   { label: "提醒", icon: Bell, target: "reminders" },
@@ -78,10 +105,10 @@ export default function HomePage({
     widgetMessage && widgetMessage !== stateText ? widgetMessage : "随时待命";
 
   const statusChips = [
-    { label: "本地服务", ok: serviceOk, on: "运行中", off: "离线" },
-    { label: "语音识别", ok: health?.voice_pipeline?.stt_ready, on: "就绪", off: "不可用" },
-    { label: "语音合成", ok: health?.voice_pipeline?.tts_ready, on: "就绪", off: "不可用" },
-    { label: "执行器", ok: readyAgents > 0, on: `${readyAgents} 个可用`, off: "无可用" },
+    { label: "本地服务", ok: serviceOk, on: "运行中", off: "离线", Icon: Activity },
+    { label: "语音识别", ok: health?.voice_pipeline?.stt_ready, on: "就绪", off: "不可用", Icon: Radio },
+    { label: "语音合成", ok: health?.voice_pipeline?.tts_ready, on: "就绪", off: "不可用", Icon: Volume2 },
+    { label: "执行器", ok: readyAgents > 0, on: `${readyAgents} 个可用`, off: "无可用", Icon: Bot },
   ];
 
   return (
@@ -111,8 +138,8 @@ export default function HomePage({
                 {stateText} · {detailText}
               </span>
             </div>
-            <h2 className="text-[32px] md:text-[38px] font-bold text-ink tracking-tightish leading-tight mb-3">
-              {greeting()}，有什么要一起忙的？
+            <h2 className="text-[30px] md:text-[36px] font-serif font-bold text-ink tracking-tightish leading-[1.25] mb-3">
+              {greeting()}，<br className="hidden md:block" />有什么要一起忙的？
             </h2>
             <p className="text-sm text-muted leading-relaxed max-w-md mb-6">
               我记得住项目上下文，能语音对话，也会把复杂任务交给执行器。数据都在这台设备上。
@@ -154,24 +181,35 @@ export default function HomePage({
       </section>
 
       {/* Compact status */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {statusChips.map((chip) => {
+      <section className="grid grid-cols-2 lg:grid-cols-4 rounded-lg border border-line bg-surface shadow-card overflow-hidden">
+        {statusChips.map((chip, index) => {
           const ok = chip.ok;
+          const Icon = chip.Icon;
           return (
             <div
               key={chip.label}
-              className="rounded-lg border border-line bg-surface px-4 py-3.5 shadow-card"
+              className={`flex items-center gap-2.5 px-4 py-3.5 border-line ${
+                index % 2 === 0 ? "border-r" : "lg:border-r"
+              } ${index < 2 ? "border-b lg:border-b-0" : ""} ${
+                index === 3 ? "lg:border-r-0" : ""
+              }`}
             >
-              <div className="text-xs text-muted mb-1.5">{chip.label}</div>
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    ok === undefined ? "bg-muted" : ok ? "bg-ok" : "bg-bad"
-                  }`}
-                />
-                <span className="text-sm font-semibold text-ink">
+              <span
+                className={`w-8 h-8 shrink-0 rounded-lg grid place-items-center ${
+                  ok === undefined
+                    ? "bg-surface-secondary text-muted"
+                    : ok
+                    ? "bg-ok-50 text-ok"
+                    : "bg-surface-secondary text-muted/70"
+                }`}
+              >
+                <Icon size={15} strokeWidth={1.8} />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[11px] text-muted leading-tight">{chip.label}</div>
+                <div className="text-[12px] font-semibold text-ink truncate">
                   {ok === undefined ? "—" : ok ? chip.on : chip.off}
-                </span>
+                </div>
               </div>
             </div>
           );
@@ -179,41 +217,77 @@ export default function HomePage({
       </section>
 
       {/* Executor badges + connection */}
-      <section className="rounded-lg border border-line bg-surface shadow-card">
-        <div className="px-5 py-4 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-ink">执行器</h3>
-          <button
-            type="button"
-            onClick={() => onNavigate("agents")}
-            className="text-xs font-medium text-brand hover:underline"
-          >
-            管理 →
-          </button>
+      <section className="grid grid-cols-1 lg:grid-cols-[1.35fr_0.65fr] gap-3">
+        <div className="rounded-lg border border-line bg-surface shadow-card">
+          <div className="px-5 py-4 flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-ink">执行器</h3>
+            <button
+              type="button"
+              onClick={() => onNavigate("agents")}
+              className="text-xs font-medium text-brand hover:underline cursor-pointer"
+            >
+              管理 →
+            </button>
+          </div>
+          <div className="px-5 pb-4 flex flex-wrap gap-2">
+            {agents.map((agent) => {
+              const ready = agent.integration_status === "ready";
+              return (
+                <span
+                  key={agent.name}
+                  title={agent.version ? `v${agent.version}` : agent.integration_status}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs border ${
+                    ready
+                      ? "bg-ok-50 border-ok/20 text-ink"
+                      : "bg-surface-secondary border-line text-muted"
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${ready ? "bg-ok" : "bg-muted"}`} />
+                  {agent.label}
+                </span>
+              );
+            })}
+          </div>
+          <div className="border-t border-line px-5 py-2.5 flex items-center gap-2 bg-surface-tertiary">
+            <Radio size={13} className={wsOpen ? "text-ok" : "text-muted"} />
+            <span className="text-[11px] text-muted">
+              事件通道 {wsOpen ? "已连接" : "未连接"}
+            </span>
+          </div>
         </div>
-        <div className="px-5 pb-4 flex flex-wrap gap-2">
-          {agents.map((agent) => {
-            const ready = agent.integration_status === "ready";
-            return (
-              <span
-                key={agent.name}
-                title={agent.version ? `v${agent.version}` : agent.integration_status}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs border ${
-                  ready
-                    ? "bg-ok-50 border-ok/20 text-ink"
-                    : "bg-surface-secondary border-line text-muted"
-                }`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${ready ? "bg-ok" : "bg-muted"}`} />
-                {agent.label}
-              </span>
-            );
-          })}
-        </div>
-        <div className="border-t border-line px-5 py-2.5 flex items-center gap-2 bg-surface-tertiary">
-          <Radio size={13} className={wsOpen ? "text-ok" : "text-muted"} />
-          <span className="text-[11px] text-muted">
-            事件通道 {wsOpen ? "已连接" : "未连接"}
-          </span>
+
+        <div className="rounded-lg border border-line bg-surface shadow-card">
+          <div className="px-5 py-4">
+            <h3 className="text-sm font-semibold text-ink">最近动态</h3>
+          </div>
+          <div className="px-5 pb-4 flex flex-col gap-2.5">
+            {events.slice(-3).reverse().length > 0 ? (
+              events.slice(-3).reverse().map((event, index) => (
+                <div key={event.event_id || index} className="flex items-start gap-2.5">
+                  <span
+                    className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
+                      index === 0 ? "bg-brand" : "bg-muted/50"
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[11.5px] text-ink truncate">
+                      {EVENT_LABEL_ZH[event.event_type] ?? event.event_type}
+                    </div>
+                    <div className="text-[10px] text-muted/70 font-mono truncate">
+                      {new Date(event.timestamp).toLocaleTimeString("zh-CN", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </div>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="text-[11px] text-muted/60 py-2">
+                暂无事件。对话、任务与状态变化会记录在这里。
+              </div>
+            )}
+          </div>
         </div>
       </section>
 

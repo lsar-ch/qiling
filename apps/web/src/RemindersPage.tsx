@@ -137,7 +137,7 @@ export default function RemindersPage() {
   return (
     <div className="flex flex-col gap-5">
       <section className={cardCls}>
-        <h2 className="text-sm font-semibold text-ink">新建提醒</h2>
+        <h2 className="card-title text-sm font-semibold text-ink">新建提醒</h2>
         <form className="flex flex-col gap-3" onSubmit={(e) => void submit(e)}>
           <input
             className={inputCls}

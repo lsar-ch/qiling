@@ -117,37 +117,40 @@ def _diagnostics(
 
     if is_lite_mode(settings):
         items.append({
-            "name": "llm", "label": "对话模型", "status": "ok",
+            "name": "llm", "label": "对话模型", "status": "ok", "error_code": "lite_mode",
             "detail": "轻量模式，仅文字链路", "fix_hint": None, "fix_action": None,
         })
     elif resolve_llm_provider(settings) == "echo":
         items.append({
-            "name": "llm", "label": "对话模型", "status": "error",
-            "detail": "未配置模型，当前为 echo 演示模式",
+            "name": "llm", "label": "对话模型", "status": "error", "error_code": "echo_mode",
+            "detail": "未配置模型，当前为 echo 演示模式（无法真实对话）",
             "fix_hint": "在设置页填写 OpenAI 兼容的 base_url 与 API Key",
             "fix_action": "open_settings",
         })
     else:
         items.append({
-            "name": "llm", "label": "对话模型", "status": "ok",
+            "name": "llm", "label": "对话模型", "status": "ok", "error_code": None,
             "detail": f"已配置（{settings.llm_model or 'default'}，未验证连通性）",
             "fix_hint": None, "fix_action": None,
         })
 
     if is_lite_mode(settings):
         items.append({
-            "name": "voice", "label": "语音", "status": "degraded",
+            "name": "voice", "label": "语音", "status": "degraded", "error_code": "lite_mode",
             "detail": "轻量模式已禁用语音", "fix_hint": "切换到标准性能模式可启用语音",
             "fix_action": "open_settings",
         })
     elif voice["stt_ready"] and voice["tts_ready"]:
+        lease_info = _voice_lease_status(request)
         items.append({
-            "name": "voice", "label": "语音", "status": "ok",
-            "detail": "识别与合成均可用", "fix_hint": None, "fix_action": None,
+            "name": "voice", "label": "语音", "status": lease_info.get("status", "ok"),
+            "error_code": lease_info.get("error_code"),
+            "detail": lease_info.get("detail", "识别与合成均可用"),
+            "fix_hint": lease_info.get("fix_hint"), "fix_action": lease_info.get("fix_action"),
         })
     else:
         items.append({
-            "name": "voice", "label": "语音", "status": "degraded",
+            "name": "voice", "label": "语音", "status": "degraded", "error_code": "no_provider",
             "detail": voice["degradation_reason"] or "语音不可用",
             "fix_hint": "语音为可选能力；需要时在设置页配置语音供应商与对应 API key",
             "fix_action": "open_settings",
@@ -155,34 +158,41 @@ def _diagnostics(
 
     if mem["total_entries"] == 0:
         items.append({
-            "name": "memory", "label": "项目记忆", "status": "ok",
+            "name": "memory", "label": "项目记忆", "status": "ok", "error_code": None,
             "detail": "暂无记忆条目", "fix_hint": "开始对话或执行任务后会自动写入",
             "fix_action": None,
         })
     else:
         items.append({
-            "name": "memory", "label": "项目记忆", "status": "ok",
+            "name": "memory", "label": "项目记忆", "status": "ok", "error_code": None,
             "detail": f"已记录 {mem['total_entries']} 条", "fix_hint": None, "fix_action": None,
         })
 
     if ready_agents:
         items.append({
-            "name": "agents", "label": "执行器", "status": "ok",
+            "name": "agents", "label": "执行器", "status": "ok", "error_code": None,
             "detail": "就绪：" + "、".join(ready_agents),
             "fix_hint": None, "fix_action": None,
         })
     elif degraded_agents:
         items.append({
-            "name": "agents", "label": "执行器", "status": "error",
+            "name": "agents", "label": "执行器", "status": "error", "error_code": "all_degraded",
             "detail": "无可用执行器", "fix_hint": "在「我的智能体」页检查执行器安装与登录状态",
             "fix_action": "open_agents",
         })
     else:
         items.append({
-            "name": "agents", "label": "执行器", "status": "degraded",
+            "name": "agents", "label": "执行器", "status": "degraded", "error_code": "none_registered",
             "detail": "未注册任何执行器", "fix_hint": "在「我的智能体」页添加执行器",
             "fix_action": "open_agents",
         })
+
+    # 服务自身诊断
+    items.append({
+        "name": "service", "label": "AI 服务", "status": "ok", "error_code": None,
+        "detail": f"{request.app.state.settings.version}，Python {platform.python_version()}，端口 {8736}",
+        "fix_hint": None, "fix_action": None,
+    })
 
     return items
 
@@ -235,4 +245,22 @@ async def health(request: Request) -> dict:
             },
         },
         "diagnostics": diagnostics,
+    }
+def _voice_lease_status(request: Request) -> dict[str, Any]:
+    """语音租约中性信息：不把主界面与挂件的正常轮替当成故障。"""
+    lease = request.app.state.voice_lease
+    if lease.owner and lease.expires_at > time.monotonic():
+        return {
+            "status": "ok",
+            "error_code": None,
+            "detail": f"识别与合成均可用（租约持有中）",
+            "fix_hint": None,
+            "fix_action": None,
+        }
+    return {
+        "status": "ok",
+        "error_code": None,
+        "detail": "识别与合成均可用",
+        "fix_hint": None,
+        "fix_action": None,
     }

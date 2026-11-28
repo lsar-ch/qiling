@@ -13,10 +13,16 @@ import type { ActionTrigger } from "./actions";
 import { animalYawForFacing, type AnimalFacing } from "./animalFacing";
 import type { AnimalGait, AnimalMobilityPhase } from "./animalMobility";
 import { buildAnimalRig, type AnimalRig } from "./animalRig";
-import { resolveAnimalClip } from "./animalMotion";
+import {
+  canPlayLocomotion,
+  isLocomotionClip,
+  isQuietIdleClip,
+  resolveAnimalClip,
+} from "./animalMotion";
 import { bridgeClipFor, bridgeFollowUpFor, departureBridgeFor } from "./animalTransition";
 import { samplePointerPixelOpaque, type PointerSampleRequest } from "./animalPixelHit";
-
+import { faceAdapterFor, publishGaze, resetBlink, sampleBlink, subscribeGaze } from "./animalFace";
+import { RuncamDirector, type RuncamPose } from "./runcamDirector";
 /** 循环类 trigger 原地单向循环；其余为一次性动作，播完回 idle。 */
 const LOOP_TRIGGERS: ReadonlySet<ActionTrigger> = new Set([
   "idle", "listening", "thinking", "speaking", "executing", "awaiting_approval", "project",
@@ -101,6 +107,8 @@ interface Props {
   facing?: AnimalFacing;
   /** 移动状态显式指定 walk/run；为 null 时才播放语义动作。 */
   gait?: AnimalGait | null;
+  /** 输入窗口打开：只允许安静待命，禁用位移与大幅反馈动作。 */
+  inputOpen?: boolean;
   /**
    * 移动状态机阶段。`standing`（起身准备）时窗口静止、朝向保持正面，
    * 舞台只播 stand_up 并停在站姿末帧；转身和走动等 `roaming` 阶段再开始。
@@ -138,6 +146,7 @@ export default function AnimalStage({
   onContentBox,
   facing = "front",
   gait = null,
+  inputOpen = false,
   mobilityPhase = null,
   review = false,
   onReviewClip,
@@ -149,10 +158,12 @@ export default function AnimalStage({
   triggerRef.current = trigger;
   const onContentBoxRef = useRef(onContentBox);
   onContentBoxRef.current = onContentBox;
-  const facingRef = useRef<AnimalFacing>(facing);
-  facingRef.current = facing;
+  const facingRef = useRef<AnimalFacing>(inputOpen ? "front" : facing);
+  facingRef.current = inputOpen ? "front" : facing;
   const gaitRef = useRef<AnimalGait | null>(gait);
   gaitRef.current = gait;
+  const inputOpenRef = useRef(inputOpen);
+  inputOpenRef.current = inputOpen;
   const phaseRef = useRef<AnimalMobilityPhase | null>(mobilityPhase);
   phaseRef.current = mobilityPhase;
   const presentationRef = useRef(presentation);
@@ -171,6 +182,9 @@ export default function AnimalStage({
     let pendingPointerSample: PointerSampleRequest | null = null;
     let sampledPointerRequestId = -1;
     let stopPointerSample: UnlistenFn | null = null;
+    let stopGazeListener: UnlistenFn | null = null;
+    let stopGazeSubscription: (() => void) | null = null;
+    let gaze = { x: 0, y: 0 };
     /** 异步加载完成后才赋值：清理轮播/检阅计时器。 */
     let disposeCycle: (() => void) | null = null;
 
@@ -191,6 +205,15 @@ export default function AnimalStage({
       else stopPointerSample = stop;
     }).catch(() => {
       // Without the native sample stream the widget stays interactive.
+    });
+    // 视线走原生全局光标：Webview 透明穿透后窗口外没有 mousemove。
+    void listen<{ dx: number; dy: number }>("widget-gaze", (event) => {
+      publishGaze(event.payload.dx, event.payload.dy);
+    }).then((stop) => {
+      if (disposed) stop();
+      else stopGazeListener = stop;
+    }).catch(() => {
+      // 没有原生视线事件时保持双眼回中。
     });
     // 自然光的关键：高光做柔和滚降，避免头顶/背脊出现硬邦邦的纯白过曝条
     renderer.toneMapping = THREE.NeutralToneMapping;
@@ -283,6 +306,21 @@ export default function AnimalStage({
       );
       camera.lookAt(center.x, center.y, center.z);
 
+      // RUNCAM 透视相机运镜接管（世界位姿读取，保留舞台相机 aspect）
+      let runcamDirector: RuncamDirector | null = null;
+      const runcamNode = model.getObjectByName("RUNCAM");
+      if (runcamNode && runcamNode instanceof THREE.PerspectiveCamera) {
+        const defaultPose: RuncamPose = {
+          position: camera.position.clone(),
+          quaternion: camera.quaternion.clone(),
+          fov: camera.fov,
+          near: camera.near,
+          far: camera.far,
+        };
+        runcamDirector = new RuncamDirector(runcamNode as THREE.PerspectiveCamera, defaultPose);
+      }
+
+
       // 内容包围盒测量（复用 VrmStage 投影逻辑）
       measureBox = (): void => {
         const report = onContentBoxRef.current;
@@ -341,8 +379,37 @@ export default function AnimalStage({
       const clips = gltf.animations;
       const available = selectAnimalClips(clips);
       const rig = buildAnimalRig(model, mixer);
+      // 面部公共层：转眼骨（不是转节点），蒙皮眼球才会随头骨动画一起走。
+      // 眼骨在每条 clip 里都有通道，因此每帧必须在 mixer.update 之后覆盖。
+      const faceAdapter = faceAdapterFor(personaId);
+      const gazeBones = faceAdapter
+        ? faceAdapter.gazeBones
+            .map((name) => model.getObjectByName(name))
+            .filter((node): node is THREE.Bone => (node as THREE.Bone)?.isBone === true)
+        : [];
+      const gazeRestY = gazeBones.map((bone) => bone.rotation.y);
+      const blinkMeshes = faceAdapter
+        ? faceAdapter.blinkMeshes
+            .map((name) => model.getObjectByName(name))
+            .filter((node): node is THREE.Object3D => Boolean(node))
+        : [];
+      if (gazeBones.length > 0) {
+        resetBlink();
+        stopGazeSubscription = subscribeGaze((next) => {
+          gaze = next;
+        });
+      }
       const resolve = (name: ActionTrigger): string | null =>
-        resolveAnimalClip(presentationRef.current?.animal ?? undefined, name, available);
+        resolveAnimalClip(
+          presentationRef.current?.animal ?? undefined,
+          name,
+          available,
+          {
+            allowLocomotion:
+              !inputOpenRef.current
+              && canPlayLocomotion(gaitRef.current, facingRef.current),
+          },
+        );
 
       // 空闲轮播的 clip 列表：优先取 persona 配置，缺省用内置顺序；
       // 只保留 GLB 里真实存在的 clip，避免旧资产只有 5 个动作时报错。
@@ -351,7 +418,7 @@ export default function AnimalStage({
       const idleCycle: string[] = (Array.isArray(rawCycle) ? rawCycle : DEFAULT_IDLE_CYCLE)
         .map((item) => typeof item === "string" ? item : (item as { clip?: string })?.clip ?? "")
         .map((name) => name.toLowerCase())
-        .filter((name) => Boolean(name) && available.includes(name));
+        .filter((name) => isQuietIdleClip(name) && available.includes(name));
 
       let current: THREE.AnimationAction | null = null;
       // 当前 clip 名：站↔坐桥接要靠它判断「从哪一族来」，不能只看 current.getClip()
@@ -453,6 +520,8 @@ export default function AnimalStage({
       };
 
       const playClipByName = (clipName: string): void => {
+        // 待机轮播（含输入态）只允许安静动作；动作检阅是开发期显式入口，不受此限。
+        if (cycleMode === "idle" && !isQuietIdleClip(clipName)) return;
         const clip = clips.find((item) => selectAnimalClips([item])[0] === clipName);
         if (!clip) return;
         const action = mixer.clipAction(clip);
@@ -494,9 +563,15 @@ export default function AnimalStage({
 
       const play = (name: ActionTrigger, requestedGait: AnimalGait | null = null): void => {
         if (reviewRef.current) return;
+        // 硬护栏：窗口静止、角色正面、输入态三种情况都视为「不可位移」。
+        let effectiveGait: AnimalGait | null = inputOpenRef.current ? null : requestedGait;
+        if (effectiveGait && !canPlayLocomotion(effectiveGait, facingRef.current)) {
+          effectiveGait = null;
+        }
+        const locomotionAllowed = canPlayLocomotion(effectiveGait, facingRef.current);
         // 移动优先：gait 到来时立即打断 one-shot。窗口已在移动，只允许 walk/run，
         // 否则坐姿/拍爪会叠在滑行上（「没走路也在平移」的变形观感）。
-        if (requestedGait && oneShotPlaying) {
+        if (effectiveGait && oneShotPlaying) {
           oneShotPlaying = false;
           oneShotAction = null;
         }
@@ -505,7 +580,7 @@ export default function AnimalStage({
         // mobility 在 standing 阶段让窗口静止、facing=front，这里只播 stand_up
         // 并靠 clampWhenFinished 停在站姿末帧；转身与走动推迟到 roaming 阶段，
         // 避免坐姿尾巴随 facingRoot 在起身途中转到镜头前、与身体动作脱节。
-        if (!requestedGait && phaseRef.current === "standing") {
+        if (!effectiveGait && !inputOpenRef.current && phaseRef.current === "standing") {
           if (currentClipName === "stand_up" && bridgeAction) return;
           stopCycle();
           cancelBridge();
@@ -517,16 +592,22 @@ export default function AnimalStage({
         // 一半就切走（用户 11-12 反馈「整个摆动加尾巴抬起没有播放完」）。
         // 只有真正要走动 / 播放别的 trigger 时才停轮播。
         const keepIdleCycle =
-          cycleMode === "idle" && name === "idle" && requestedGait === null;
+          cycleMode === "idle" && name === "idle" && effectiveGait === null;
         cancelBridge();
         if (!keepIdleCycle) stopCycle();
         // 资产已移除 run clip：gait=run 回落 walk（1.35× 提速仍保留）。
-        const gaitName = requestedGait === "run" && !available.includes("run") ? "walk" : requestedGait;
+        const gaitName = effectiveGait === "run" && !available.includes("run") ? "walk" : effectiveGait;
         if (name === "idle" && !gaitName && idleCycle.length > 0) {
           if (!keepIdleCycle) scheduleCycle("idle");
           return;
         }
         const clipName = gaitName ?? resolve(name);
+        if (clipName && isLocomotionClip(clipName) && !locomotionAllowed) {
+          // 最后一道兜底：任何路径解析出位移 clip 都退回安静坐姿。
+          stopCurrentLocomotion();
+          if (idleCycle.length > 0 && cycleMode !== "idle") scheduleCycle("idle");
+          return;
+        }
         const clip = clipName
           ? clips.find((item) => selectAnimalClips([item])[0] === clipName)
           : undefined;
@@ -541,9 +622,9 @@ export default function AnimalStage({
           action.reset();
           // 走路是单向前进的动作，循环必须用 LoopRepeat。
           // 用 LoopPingPong 会正放一遍再倒放一遍，看起来就是"往前走一段又开始倒退"。
-          const loopMode = animalLoopModeFor(requestedGait ?? name, clipName ?? undefined);
-          action.setLoop(loopMode, requestedGait || LOOP_TRIGGERS.has(name) ? Infinity : 1);
-          action.timeScale = animalTimeScaleFor(clipName, requestedGait);
+          const loopMode = animalLoopModeFor(effectiveGait ?? name, clipName ?? undefined);
+          action.setLoop(loopMode, effectiveGait || LOOP_TRIGGERS.has(name) ? Infinity : 1);
+          action.timeScale = animalTimeScaleFor(clipName, effectiveGait);
           action.clampWhenFinished = true;
           action.play();
           if (current && current !== action) current.crossFadeTo(action, 0.2, false);
@@ -554,7 +635,7 @@ export default function AnimalStage({
         // 其余情况沿用坐↔站桥接判定。
         const bridge =
           bridgeClipFor(currentClipName, clipName, available)
-          ?? (requestedGait ? departureBridgeFor(currentClipName, clipName, available) : null);
+          ?? (effectiveGait ? departureBridgeFor(currentClipName, clipName, available) : null);
         if (bridge) {
           const followUp = bridgeFollowUpFor(bridge, clipName ?? "", available);
           playBridge(bridge, () => {
@@ -567,6 +648,7 @@ export default function AnimalStage({
       };
 
       const playOneShot = (name: ActionTrigger): void => {
+        if (inputOpenRef.current) return;
         if (oneShotBusy() || reviewRef.current) return;
         // 走动中（gait=walk/run）不做一次性动作：窗口在移动时只允许 walk/run 播放，
         // 否则坐姿/拍爪会叠在滑行上，看起来像「没走路也在平移」的变形。
@@ -615,6 +697,7 @@ export default function AnimalStage({
       };
 
       const setReview = (on: boolean): void => {
+        if (on && inputOpenRef.current) return;
         reviewRef.current = on;
         if (on) {
           if (cycleMode === "review") return;
@@ -662,6 +745,7 @@ export default function AnimalStage({
         if (disposed) return;
         raf = requestAnimationFrame(tick);
         const delta = Math.min(clock.getDelta(), 0.1);
+        const now = performance.now();
         const blend = 1 - Math.exp(-10 * delta);
         currentYaw += (targetYaw - currentYaw) * blend;
         if (Math.abs(targetYaw - currentYaw) > 0.0001) {
@@ -677,6 +761,32 @@ export default function AnimalStage({
           next?.();
         }
         mixer.update(delta);
+        // 在 mixer 之后覆盖：clip 每帧都会写眼骨，先写会被动画覆盖。
+        if (faceAdapter && gazeBones.length > 0) {
+          // 屏幕右侧对应光标向右：eye_master 的 Y 轴正向是向左看，故取负号。
+          const targetY = -gaze.x * faceAdapter.yawRad;
+          const blend = 1 - Math.exp(-faceAdapter.smoothing * delta);
+          gazeBones.forEach((bone, index) => {
+            bone.rotation.y += (gazeRestY[index] + targetY - bone.rotation.y) * blend;
+          });
+          // 眨眼：短时隐藏眼球父节点，虹膜/瞳孔会一起消失，露出眼窝。
+          const eyesShut = sampleBlink(now) > 0.35;
+          for (const mesh of blinkMeshes) mesh.visible = !eyesShut;
+        }
+        // RUNCAM 运镜接管：在 mixer + 面部覆盖之后，渲染之前写入舞台相机
+        if (runcamDirector) {
+          const curClip = current?.getClip() ?? null;
+          const wantsTakeover = RuncamDirector.wantsTakeover(curClip);
+          const pose = runcamDirector.tick(delta, wantsTakeover);
+          if (pose) {
+            camera.position.copy(pose.position);
+            camera.quaternion.copy(pose.quaternion);
+            camera.fov = pose.fov;
+            camera.near = pose.near;
+            camera.far = pose.far;
+            camera.updateProjectionMatrix();
+          }
+        }
         renderer.render(scene, camera);
         const pointerSample = pendingPointerSample;
         if (pointerSample && pointerSample.requestId !== sampledPointerRequestId) {
@@ -700,6 +810,8 @@ export default function AnimalStage({
     return () => {
       disposed = true;
       stopPointerSample?.();
+      stopGazeListener?.();
+      stopGazeSubscription?.();
       disposeCycle?.();
       cancelAnimationFrame(raf);
       window.clearInterval(remeasureTimer);
@@ -713,6 +825,11 @@ export default function AnimalStage({
     };
   }, [personaId, glbPath, assetVersion]);
 
+  // 输入态打开时立刻从位移/大动作切回安静轮播；quiet 守卫在 play/resolve 内再次兜底。
+  useEffect(() => {
+    if (inputOpen) rigRef.current?.play("idle", null);
+  }, [inputOpen]);
+
   // phase 也在依赖里：home→standing 时 gait/trigger 可能都不变，
   // 但仍需要一次 play() 来起播 stand_up；standing→roaming 则接 walk_start→walk。
   useEffect(() => {
@@ -724,8 +841,8 @@ export default function AnimalStage({
   }, [review]);
 
   useEffect(() => {
-    rigRef.current?.setFacing(facing);
-  }, [facing]);
+    rigRef.current?.setFacing(inputOpen ? "front" : facing);
+  }, [facing, inputOpen]);
 
   useEffect(() => {
     if (!oneShot) return;

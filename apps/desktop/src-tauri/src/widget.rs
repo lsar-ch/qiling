@@ -18,10 +18,6 @@ const WIDGET_DRAG_SETTLE_DELAY: Duration = Duration::from_millis(350);
 const WIDGET_MIN_SCALE: f64 = 0.75;
 const WIDGET_MAX_SCALE: f64 = 2.0;
 const WIDGET_PREFERENCES_FILE: &str = "widget.json";
-// 贴边隐藏后让透明区域不再拦截鼠标点击（目前只在 Windows 分支实现）。
-// 若隐藏态的挂件变得难以抓取，把这个开关改成 false 即可整体关掉该行为。
-#[cfg(target_os = "windows")]
-const WIDGET_POINTER_PASS_THROUGH: bool = true;
 #[cfg(target_os = "windows")]
 const WIDGET_POINTER_POLL_INTERVAL: Duration = Duration::from_millis(80);
 // 光标落在可交互区域外这么多个逻辑像素才算“不打算抓挂件”，避免边缘抖动。
@@ -58,6 +54,115 @@ fn cursor_position() -> Option<CGPoint> {
     Some(point)
 }
 
+/// 动物面部控制层的统一视线输入。由原生光标轮询发出，不依赖 WebView 命中区：
+/// 透明挂件开启 ignore-cursor-events 后，窗口外的光标 WebView 根本收不到 mousemove。
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GazePayload {
+    dx: f64,
+    dy: f64,
+}
+
+#[cfg(target_os = "macos")]
+fn gaze_cursor_point() -> Option<(f64, f64)> {
+    cursor_position().map(|point| (point.x, point.y))
+}
+
+#[cfg(target_os = "windows")]
+fn gaze_cursor_point() -> Option<(f64, f64)> {
+    let mut point = ScreenPoint::default();
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        None
+    } else {
+        Some((point.x as f64, point.y as f64))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn gaze_cursor_point() -> Option<(f64, f64)> {
+    None
+}
+
+/// 50ms 轮询全局光标，归一化到挂件窗口中心 ±1；静止 3 秒回中。
+/// 只在数值变化超过 0.01、或距上次发射超过 200ms 时 emit，避免持续占用事件总线。
+fn gaze_worker(app: AppHandle) {
+    let mut last_point: Option<(f64, f64)> = None;
+    let mut last_move = Instant::now();
+    let mut last_emit = Instant::now();
+    let mut last_payload = (f64::INFINITY, f64::INFINITY);
+    loop {
+        thread::sleep(Duration::from_millis(50));
+        let Some(window) = app.get_webview_window(WIDGET_LABEL) else {
+            continue;
+        };
+        let (Ok(position), Ok(size), Ok(scale)) =
+            (window.outer_position(), window.inner_size(), window.scale_factor())
+        else {
+            continue;
+        };
+        if scale <= 0.0 {
+            continue;
+        }
+        let width = size.width as f64 / scale;
+        let height = size.height as f64 / scale;
+        if width <= 0.0 || height <= 0.0 {
+            continue;
+        }
+        let Some((cursor_x, cursor_y)) = gaze_cursor_point() else {
+            continue;
+        };
+        // 两个平台的现有穿透代码都先把全局坐标换算成逻辑像素，这里沿用同一口径。
+        #[cfg(target_os = "macos")]
+        let local = (
+            cursor_x - position.x as f64 / scale,
+            cursor_y - position.y as f64 / scale,
+        );
+        #[cfg(target_os = "windows")]
+        let local = (
+            (cursor_x - position.x as f64) / scale,
+            (cursor_y - position.y as f64) / scale,
+        );
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let local = (0.0, 0.0);
+
+        let moved = last_point.is_none()
+            || last_point.is_some_and(|(px, py)| {
+                (cursor_x - px).abs() > 0.5 || (cursor_y - py).abs() > 0.5
+            });
+        if moved {
+            last_point = Some((cursor_x, cursor_y));
+            last_move = Instant::now();
+        }
+        let idle = last_move.elapsed() >= Duration::from_millis(3000);
+        let payload = if idle {
+            (0.0, 0.0)
+        } else {
+            (
+                ((local.0 - width / 2.0) / (width / 2.0)).clamp(-1.0, 1.0),
+                ((local.1 - height / 2.0) / (height / 2.0)).clamp(-1.0, 1.0),
+            )
+        };
+        let changed = (payload.0 - last_payload.0).abs() > 0.01
+            || (payload.1 - last_payload.1).abs() > 0.01;
+        if !changed && last_emit.elapsed() < Duration::from_millis(200) {
+            continue;
+        }
+        if window
+            .emit(
+                "widget-gaze",
+                GazePayload {
+                    dx: payload.0,
+                    dy: payload.1,
+                },
+            )
+            .is_ok()
+        {
+            last_payload = payload;
+            last_emit = Instant::now();
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn primary_mouse_down() -> bool {
     // Combined session state, left mouse button. No input monitoring permission is required.
@@ -91,8 +196,12 @@ struct ScreenPoint {
 /// 旧实现在非 macOS 平台直接返回 false，于是 settle_worker 里
 /// “等鼠标真的松开”那段循环在 Windows 上完全空转。
 #[cfg(target_os = "windows")]
+static WINDOWS_PRIMARY_DOWN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
 fn primary_mouse_down() -> bool {
-    unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 }
+    // The UI-thread scanner owns GetAsyncKeyState; the settle thread only reads its atomic snapshot.
+    WINDOWS_PRIMARY_DOWN.load(Ordering::SeqCst)
 }
 
 /// Windows 输入空闲秒数：GetLastInputInfo 返回系统 tick，与 GetTickCount 做差。
@@ -520,7 +629,9 @@ pub struct WidgetRuntimeState {
     content: Mutex<Option<ContentGeometry>>,
     position_moves: PositionMoveGate,
     #[cfg(target_os = "windows")]
-    interactive: Arc<Mutex<Option<InteractiveArea>>>,
+    interactive: Arc<Mutex<pointer_passthrough::SnapshotState>>,
+    #[cfg(target_os = "windows")]
+    pointer_poll_queued: Arc<AtomicBool>,
     #[cfg(target_os = "macos")]
     pointer: Arc<Mutex<PointerState>>,
 }
@@ -533,11 +644,15 @@ impl WidgetRuntimeState {
         let settle_app = app.clone();
         thread::spawn(move || settle_worker(settle_app, move_rx, worker_dragging));
 
+        // 视线输入走原生光标轮询，Webview 透明穿透时仍然可用。
+        let gaze_app = app.clone();
+        thread::spawn(move || gaze_worker(gaze_app));
+
         #[cfg(target_os = "windows")]
         let interactive = {
             // 穿透线程通过 app.try_state 反查本结构体，所以这里不用再克隆一份 Arc。
             thread::spawn(move || pointer_pass_through_worker(app));
-            Arc::new(Mutex::new(None))
+            Arc::new(Mutex::new(pointer_passthrough::SnapshotState::default()))
         };
         #[cfg(target_os = "macos")]
         let pointer = {
@@ -556,6 +671,8 @@ impl WidgetRuntimeState {
             position_moves: PositionMoveGate::new(),
             #[cfg(target_os = "windows")]
             interactive,
+            #[cfg(target_os = "windows")]
+            pointer_poll_queued: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "macos")]
             pointer,
         }
@@ -573,18 +690,6 @@ impl WidgetRuntimeState {
 
     pub fn content_geometry(&self) -> Option<ContentGeometry> {
         self.content.lock().ok().and_then(|guard| *guard)
-    }
-
-    #[cfg(target_os = "windows")]
-    pub fn set_interactive_area(&self, area: Option<InteractiveArea>) {
-        if let Ok(mut guard) = self.interactive.lock() {
-            *guard = area;
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    fn interactive_area(&self) -> Option<InteractiveArea> {
-        self.interactive.lock().ok().and_then(|guard| *guard)
     }
 
     pub fn begin_drag(&self) {
@@ -893,6 +998,7 @@ pub fn set_widget_content_rect(
         handle: handle.unwrap_or(64).clamp(24, 320),
     });
     state.set_content_geometry(geometry);
+    crate::composer::request_anchor(&app);
     Ok(())
 }
 
@@ -902,7 +1008,7 @@ fn content_geometry(app: &AppHandle) -> Option<ContentGeometry> {
         .and_then(|state| state.content_geometry())
 }
 
-/// 前端把「角色/右键菜单当前占据的矩形」报上来，供 Windows 下的鼠标穿透判定使用。
+/// 前端上报同一 CSS viewport/revision 下的角色与全部可见控件，供原生命中判定使用。
 #[tauri::command]
 pub fn set_widget_interactive_area(
     app: AppHandle,
@@ -911,19 +1017,17 @@ pub fn set_widget_interactive_area(
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let state = app
-            .try_state::<WidgetRuntimeState>()
-            .ok_or_else(|| "挂件运行状态不可用".to_string())?;
-        state.set_interactive_area(area);
-        // 更新窗口 region 以启用分级鼠标穿透
-        if let Some(window) = app.get_webview_window(WIDGET_LABEL) {
-            if let Ok(hwnd) = window.hwnd() {
-                let sf = window.scale_factor().unwrap_or(1.0);
-                let active = state.interactive_area();
-                let rects: Vec<InteractiveArea> = active.into_iter().collect();
-                unsafe { win32_hit::apply_hit_rects(hwnd.0 as isize, &rects, sf); }
+        let ui_app = app.clone();
+        app.run_on_main_thread(move || {
+            let Some(state) = ui_app.try_state::<WidgetRuntimeState>() else { return; };
+            let Ok(window) = widget_window(&ui_app) else { return; };
+            let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) else { return; };
+            if !scale.is_finite() || scale <= 0.0 { return; }
+            if let Ok(mut snapshot) = state.interactive.lock() {
+                snapshot.update(area, animal_areas, size.width as f64 / scale, size.height as f64 / scale);
             }
-        }
+            let _ = schedule_pointer_poll(&ui_app);
+        }).map_err(|e| e.to_string())?;
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -941,7 +1045,7 @@ pub fn set_widget_interactive_area(
             guard.set_areas(animal_areas, size.width as f64 / scale, size.height as f64 / scale);
         };
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = animal_areas;
     }
@@ -1028,6 +1132,9 @@ pub async fn move_widget_to(app: AppHandle, x: i32, y: i32) -> Result<(), String
         .ok_or_else(|| "挂件运行状态不可用".to_string())?;
     let window = widget_window(&app)?;
     state.position_moves.animal_move(|| {
+        if state.dragging.load(Ordering::SeqCst) || crate::composer::interaction_open(&app) {
+            return Err("交互或拖拽期间暂停自主移动".to_string());
+        }
         let size = window
             .outer_size()
             .map_err(|error| format!("读取挂件尺寸失败: {error}"))?;
@@ -1202,80 +1309,47 @@ fn settle_worker(app: AppHandle, move_rx: Receiver<()>, dragging: Arc<AtomicBool
     }
 }
 
-/// 贴边隐藏后，透明区域不应拦截鼠标点击。用 LAYERED+LWA_ALPHA(255)+TRANSPARENT
-/// 三件套做整窗穿透（set_ignore_cursor_events 单独翻转 WS_EX_TRANSPARENT 实测无效）。
+/// Schedule a bounded UI-thread scan. No synchronous waiting, including calls originating on UI.
 #[cfg(target_os = "windows")]
-fn pointer_pass_through_worker(app: AppHandle) {
-    let mut ignoring = false;
-    loop {
-        thread::sleep(WIDGET_POINTER_POLL_INTERVAL);
-        let Some(window) = app.get_webview_window(WIDGET_LABEL) else {
-            continue;
-        };
-        if !WIDGET_POINTER_PASS_THROUGH {
-            continue;
-        }
-        let wanted = should_ignore_cursor(&app, &window);
-        if wanted == ignoring {
-            continue;
-        }
-        if let Ok(hwnd) = window.hwnd() {
-            unsafe { win32_hit::set_full_passthrough(hwnd.0 as isize, wanted); }
-            ignoring = wanted;
-        }
+fn schedule_pointer_poll(app: &AppHandle) -> Result<(), String> {
+    let state = app
+        .try_state::<WidgetRuntimeState>()
+        .ok_or_else(|| "Widget runtime unavailable".to_string())?;
+    let queued = state.pointer_poll_queued.clone();
+    if queued.swap(true, Ordering::SeqCst) {
+        return Ok(());
     }
+    let done = queued.clone();
+    let ui_app = app.clone();
+    let result = app.run_on_main_thread(move || {
+        struct Release(Arc<AtomicBool>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _release = Release(done);
+        win32_hit::poll(&ui_app);
+    });
+    if let Err(error) = result {
+        queued.store(false, Ordering::SeqCst);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn should_ignore_cursor(app: &AppHandle, window: &tauri::WebviewWindow) -> bool {
-    // 只有「自动隐藏开着」且「窗口确实被屏幕切掉一块」时才接管，正常态一律不干预。
-    if !load_preferences(app).auto_hide {
-        return false;
+fn pointer_pass_through_worker(app: AppHandle) {
+    let mut last_error = None;
+    loop {
+        thread::sleep(WIDGET_POINTER_POLL_INTERVAL);
+        if let Err(error) = schedule_pointer_poll(&app) {
+            if last_error.as_ref() != Some(&error) {
+                eprintln!("Qiling widget UI scan scheduling failed: {error}");
+                last_error = Some(error);
+            }
+        }
     }
-    let Some(state) = app.try_state::<WidgetRuntimeState>() else {
-        return false;
-    };
-    let Some(rect) = state.interactive_area() else {
-        return false;
-    };
-    let (Ok(position), Ok(size), Ok(scale_factor)) = (
-        window.outer_position(),
-        window.outer_size(),
-        window.scale_factor(),
-    ) else {
-        return false;
-    };
-    let Ok((area, _)) = monitor_for_position(
-        window,
-        WidgetPosition {
-            x: position.x,
-            y: position.y,
-        },
-        size,
-    ) else {
-        return false;
-    };
-    let cut = position.x < area.x
-        || position.x as i64 + size.width as i64 > area.right()
-        || position.y < area.y
-        || position.y as i64 + size.height as i64 > area.bottom();
-    if !cut {
-        return false;
-    }
-    let mut cursor = ScreenPoint::default();
-    if unsafe { GetCursorPos(&mut cursor) } == 0 {
-        return false;
-    }
-    let margin = WIDGET_POINTER_GRAB_MARGIN * scale_factor;
-    let left = position.x as f64 + rect.x * scale_factor - margin;
-    let top = position.y as f64 + rect.y * scale_factor - margin;
-    let right = position.x as f64 + (rect.x + rect.width) * scale_factor + margin;
-    let bottom = position.y as f64 + (rect.y + rect.height) * scale_factor + margin;
-    let inside = cursor.x as f64 >= left
-        && cursor.x as f64 <= right
-        && cursor.y as f64 >= top
-        && cursor.y as f64 <= bottom;
-    !inside
 }
 
 #[cfg(target_os = "macos")]
@@ -1495,22 +1569,31 @@ fn schedule_position_retry(
             if state.dragging.load(Ordering::SeqCst) {
                 return;
             }
-            let result = state.position_moves.write_if_generation_current(
-                scheduled_move_generation,
-                || match window.outer_position() {
-                    Ok(current) if current.x == target.x && current.y == target.y => Ok(()),
-                    Ok(_) => window
-                        .set_position(target)
-                        .map_err(|error| format!("重试移动挂件失败: {error}")),
-                    Err(error) => Err(format!("读取挂件位置失败: {error}")),
-                },
-            );
-            match result {
-                Ok(true) => {}
-                Ok(false) | Err(_) => return,
+            let mut matched = false;
+            let result =
+                state
+                    .position_moves
+                    .write_if_generation_current(scheduled_move_generation, || {
+                        match window.outer_position() {
+                            Ok(current) if current.x == target.x && current.y == target.y => {
+                                matched = true;
+                                Ok(())
+                            }
+                            Ok(_) => window
+                                .set_position(target)
+                                .map_err(|error| format!("重试移动挂件失败: {error}")),
+                            Err(error) => Err(format!("读取挂件位置失败: {error}")),
+                        }
+                    });
+            if position_retry_done(&result, matched) {
+                return;
             }
         }
     });
+}
+
+fn position_retry_done(result: &Result<bool, String>, matched: bool) -> bool {
+    matched || !matches!(result, Ok(true))
 }
 
 fn default_position(
@@ -1644,6 +1727,14 @@ fn save_preferences(app: &AppHandle, preferences: &WidgetPreferences) -> Result<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retry_exits_on_matching_target_stale_generation_or_failure() {
+        assert!(super::position_retry_done(&Ok(true), true));
+        assert!(!super::position_retry_done(&Ok(true), false));
+        assert!(super::position_retry_done(&Ok(false), false));
+        assert!(super::position_retry_done(&Err("failed".into()), false));
+    }
+
     use super::*;
 
     const AREA: WorkArea = WorkArea {
@@ -2361,157 +2452,898 @@ mod tests {
     }
 }
 
-// ══ Windows 分级鼠标穿透：SetWindowRgn 按角色轮廓裁剪窗口 ══
+// Pure Windows geometry/state and region ownership logic also run in macOS unit tests.
+#[cfg(any(target_os = "windows", test))]
+mod pointer_passthrough {
+    use super::{InteractiveArea, PointerInteractiveAreas};
+    #[derive(Clone, Default)]
+    pub(super) struct SnapshotState {
+        revision: u64,
+        areas: Option<PointerInteractiveAreas>,
+        legacy: Option<InteractiveArea>,
+        pub(super) manual_passthrough: bool,
+    }
+
+    impl SnapshotState {
+        pub(super) fn update(
+            &mut self,
+            legacy: Option<InteractiveArea>,
+            areas: Option<PointerInteractiveAreas>,
+            width: f64,
+            height: f64,
+        ) -> bool {
+            let Some(areas) = areas else {
+                if self.areas.is_some() {
+                    return false;
+                }
+                self.legacy = legacy;
+                return true;
+            };
+            if areas.revision == 0 && self.revision == 0 && self.areas.is_none() {
+                self.legacy = legacy; // Older clients have no revision/viewport protocol.
+                return true;
+            }
+            let matches = |value: Option<f64>, actual: f64| {
+                value.is_some_and(|v| {
+                    v.is_finite() && actual.is_finite() && actual > 0.0 && (v - actual).abs() <= 1.0
+                })
+            };
+            if areas.revision <= self.revision
+                || areas.controls.len() > 64
+                || !matches(areas.viewport_width, width)
+                || !matches(areas.viewport_height, height)
+            {
+                return false;
+            }
+            self.revision = areas.revision;
+            self.areas = Some(areas);
+            self.legacy = legacy;
+            true
+        }
+
+        pub(super) fn matches_viewport(&self, width: f64, height: f64) -> bool {
+            self.areas.as_ref().is_none_or(|a| {
+                a.viewport_width.is_some_and(|v| (v - width).abs() <= 1.0)
+                    && a.viewport_height.is_some_and(|v| (v - height).abs() <= 1.0)
+            })
+        }
+
+        pub(super) fn rects(&self) -> Vec<InteractiveArea> {
+            match &self.areas {
+                Some(a) => a
+                    .role
+                    .iter()
+                    .copied()
+                    .chain(a.controls.iter().copied())
+                    .collect(),
+                None => self.legacy.into_iter().collect(),
+            }
+        }
+
+        pub(super) fn should_ignore(&self, base: bool, dragging: bool) -> bool {
+            // Explicit tray passthrough wins; the tray remains the recovery channel.
+            self.manual_passthrough
+                || (base && !dragging && !self.areas.as_ref().is_some_and(|a| a.suspend))
+        }
+    }
+
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::time::{Duration, Instant};
+
+    pub(super) const TRANSPARENT: isize = 0x0000_0020;
+    pub(super) const LAYERED: isize = 0x0008_0000;
+    pub(super) const NOACTIVATE: isize = 0x0800_0000;
+
+    impl SnapshotState {
+        /// CSS client coordinates, independent of auto-hide and the monitor edge.
+        pub(super) fn automatic_ignore(
+            &self,
+            point: Option<(f64, f64)>,
+            width: f64,
+            height: f64,
+            margin: f64,
+        ) -> bool {
+            let Some((x, y)) = point else {
+                return false;
+            };
+            if !x.is_finite()
+                || !y.is_finite()
+                || !width.is_finite()
+                || !height.is_finite()
+                || width <= 0.0
+                || height <= 0.0
+                || !self.matches_viewport(width, height)
+            {
+                return false;
+            }
+            let rects: Vec<_> = self
+                .rects()
+                .into_iter()
+                .filter(|r| {
+                    [r.x, r.y, r.width, r.height]
+                        .into_iter()
+                        .all(f64::is_finite)
+                        && r.width > 0.0
+                        && r.height > 0.0
+                })
+                .collect();
+            !rects.is_empty() && !rects.iter().any(|r| r.contains(x, y, margin))
+        }
+    }
+
+    #[derive(Default)]
+    pub(super) struct ButtonLock {
+        held: bool,
+        release_until: Option<Instant>,
+    }
+    impl ButtonLock {
+        pub(super) fn decide(
+            &mut self,
+            snapshot: &SnapshotState,
+            base: bool,
+            down: bool,
+            dragging: bool,
+            now: Instant,
+        ) -> bool {
+            let held = down || dragging;
+            if self.held && !held {
+                self.release_until = Some(now + Duration::from_millis(500));
+            }
+            self.held = held;
+            let grace = self.release_until.is_some_and(|until| now <= until);
+            snapshot.should_ignore(base && !held && !grace, dragging)
+        }
+    }
+
+    /// All calls are made on the UI thread by the native adapter; fakeable on macOS.
+    pub(super) trait StyleApi {
+        fn is_window(&mut self, hwnd: isize) -> bool;
+        fn children(&mut self, hwnd: isize) -> Result<Vec<isize>, String>;
+        fn read_style(&mut self, hwnd: isize) -> Result<isize, String>;
+        fn write_style(&mut self, hwnd: isize, style: isize) -> Result<(), String>;
+        fn frame_changed(&mut self, hwnd: isize) -> Result<(), String>;
+        fn clear_region(&mut self, hwnd: isize) -> Result<(), String>;
+    }
+
+    pub(super) struct StyleState {
+        root: isize,
+        children: BTreeMap<isize, bool>,
+        frame_pending: BTreeSet<isize>,
+        region_cleared: bool,
+        pub(super) nonactivating: bool,
+        pub(super) applied: Option<bool>,
+        recovery_until: Option<Instant>,
+    }
+    impl StyleState {
+        pub(super) fn new(root: isize) -> Self {
+            Self {
+                root,
+                children: BTreeMap::new(),
+                frame_pending: BTreeSet::new(),
+                region_cleared: false,
+                nonactivating: false,
+                applied: None,
+                recovery_until: None,
+            }
+        }
+        fn change(
+            &mut self,
+            api: &mut impl StyleApi,
+            hwnd: isize,
+            current: isize,
+            wanted: isize,
+        ) -> Result<(), String> {
+            if current != wanted {
+                api.write_style(hwnd, wanted)?;
+                self.frame_pending.insert(hwnd);
+            }
+            // A failed frame refresh must be retried even if SetWindowLongPtrW already succeeded.
+            if self.frame_pending.contains(&hwnd) {
+                api.frame_changed(hwnd)?;
+                self.frame_pending.remove(&hwnd);
+            }
+            Ok(())
+        }
+        fn top(&mut self, api: &mut impl StyleApi, ignore: bool) -> Result<(), String> {
+            let old = api.read_style(self.root)?;
+            let wanted = (old | LAYERED) & !(TRANSPARENT | NOACTIVATE)
+                | if ignore { TRANSPARENT } else { 0 }
+                | if self.nonactivating { NOACTIVATE } else { 0 };
+            self.change(api, self.root, old, wanted)?;
+            Ok(())
+        }
+        fn apply_once(&mut self, api: &mut impl StyleApi, ignore: bool) -> Result<(), String> {
+            if !api.is_window(self.root) {
+                return Err("Widget HWND is no longer valid".into());
+            }
+            let current: BTreeSet<_> = api
+                .children(self.root)?
+                .into_iter()
+                .filter(|h| *h != self.root && api.is_window(*h))
+                .collect();
+            self.children.retain(|h, _| current.contains(h));
+            self.frame_pending
+                .retain(|h| *h == self.root || current.contains(h));
+            // Discover every baseline BEFORE changing any native styles. Never recapture our own patched bit.
+            let mut observed = Vec::new();
+            for hwnd in current {
+                let old = api.read_style(hwnd)?;
+                self.children.entry(hwnd).or_insert(old & TRANSPARENT != 0);
+                observed.push((hwnd, old));
+            }
+            if !self.region_cleared {
+                api.clear_region(self.root)?;
+                self.region_cleared = true; // only a successful reset is remembered
+            }
+            self.top(api, ignore)?;
+            for (hwnd, old) in observed {
+                let transparent = ignore || self.children[&hwnd];
+                let wanted = old & !TRANSPARENT | if transparent { TRANSPARENT } else { 0 };
+                self.change(api, hwnd, old, wanted)?;
+            }
+            Ok(())
+        }
+        fn recover(&mut self, api: &mut impl StyleApi) -> Result<(), String> {
+            // Best effort: a bad child/failed enumeration must not prevent clearing the TOP-level ignore bit.
+            let mut error = self.top(api, false).err();
+            let children: Vec<_> = self.children.iter().map(|(h, b)| (*h, *b)).collect();
+            for (hwnd, baseline) in children {
+                if !api.is_window(hwnd) {
+                    self.children.remove(&hwnd);
+                    self.frame_pending.remove(&hwnd);
+                    continue;
+                }
+                let result = api.read_style(hwnd).and_then(|old| {
+                    let wanted = old & !TRANSPARENT | if baseline { TRANSPARENT } else { 0 };
+                    self.change(api, hwnd, old, wanted)
+                });
+                if error.is_none() {
+                    error = result.err();
+                }
+            }
+            error.map_or(Ok(()), Err)
+        }
+        pub(super) fn failure(
+            &mut self,
+            api: &mut impl StyleApi,
+            manual: bool,
+            error: String,
+            now: Instant,
+        ) -> String {
+            self.applied = None;
+            if manual {
+                return error;
+            } // explicit manual mode is not silently overridden
+            self.recovery_until = Some(now + Duration::from_millis(500));
+            match self.recover(api) {
+                Ok(()) => error,
+                Err(recovery) => format!("{error}; clickable recovery: {recovery}"),
+            }
+        }
+        pub(super) fn sync(
+            &mut self,
+            api: &mut impl StyleApi,
+            wanted: bool,
+            manual: bool,
+            now: Instant,
+        ) -> Result<(), String> {
+            let recovering = !manual && self.recovery_until.is_some_and(|until| now < until);
+            let effective = wanted && !recovering;
+            match self.apply_once(api, effective) {
+                Ok(()) => {
+                    // During fail-safe cooldown do not advertise the failed desired state as applied.
+                    self.applied = if recovering { None } else { Some(effective) };
+                    if !recovering {
+                        self.recovery_until = None;
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(self.failure(api, manual, error, now)),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn rect(x: f64, y: f64, width: f64, height: f64) -> InteractiveArea {
+            InteractiveArea {
+                x,
+                y,
+                width,
+                height,
+            }
+        }
+        fn areas(revision: u64) -> PointerInteractiveAreas {
+            PointerInteractiveAreas {
+                revision,
+                viewport_width: Some(240.0),
+                viewport_height: Some(380.0),
+                role: Some(rect(40.0, 110.0, 130.0, 200.0)),
+                controls: vec![
+                    rect(8.0, 20.0, 224.0, 60.0),
+                    rect(8.0, 334.0, 224.0, 40.0),
+                    rect(170.0, 90.0, 43.0, 22.0),
+                    rect(10.0, 160.0, 188.0, 170.0),
+                ],
+                ..Default::default()
+            }
+        }
+
+        #[test]
+        fn compact_overlay_css_reserves_window_margins() {
+            // Read the actual stylesheet at compile time; no browser or extra Node dependency.
+            let css = include_str!("../../src/components/widget.css");
+            let rule = |selector| {
+                css.split(selector)
+                    .nth(1)
+                    .unwrap()
+                    .split('}')
+                    .next()
+                    .unwrap()
+            };
+            assert!(rule("\n.composer {").contains("width: min(260px, calc(100vw - 16px))"));
+            assert!(rule("\n.bubble {").contains("max-width: min(240px, calc(100vw - 16px))"));
+            assert!(rule("\n.voice-chip {").contains("max-width: calc(100vw - 16px)"));
+        }
+
+        #[test]
+        fn snapshot_keeps_composer_menu_and_controls_even_without_alpha_enabled() {
+            let mut state = SnapshotState::default();
+            assert!(state.update(None, Some(areas(1)), 240.0, 380.0));
+            assert_eq!(state.rects().len(), 5);
+            assert!(state.rects().iter().any(|r| r.contains(20.0, 350.0, 0.0))); // composer
+            assert!(state.rects().iter().any(|r| r.contains(15.0, 320.0, 0.0))); // menu
+            assert!(!state.update(None, Some(areas(1)), 240.0, 380.0));
+            assert!(!state.update(None, Some(areas(2)), 240.0, 480.0));
+            assert!(!state.update(None, None, 240.0, 380.0)); // old IPC must not erase new snapshot
+            assert_eq!(state.rects().len(), 5);
+            assert!(!state.matches_viewport(240.0, 480.0));
+            assert!(state.update(None, Some(areas(2)), 240.0, 380.0)); // rejection did not consume revision
+        }
+
+        #[test]
+        fn legacy_fallback_and_manual_precedence_are_explicit() {
+            let mut state = SnapshotState::default();
+            assert!(state.update(Some(rect(1.0, 2.0, 3.0, 4.0)), None, 240.0, 380.0));
+            assert_eq!(state.rects().len(), 1);
+            assert!(state.update(
+                Some(rect(5.0, 6.0, 7.0, 8.0)),
+                Some(PointerInteractiveAreas::default()),
+                240.0,
+                380.0
+            ));
+            assert!(state.rects()[0].contains(6.0, 7.0, 0.0));
+            assert!(state.should_ignore(true, false));
+            assert!(!state.should_ignore(true, true));
+            let mut editing = areas(1);
+            editing.suspend = true;
+            state.update(None, Some(editing), 240.0, 380.0);
+            assert!(!state.should_ignore(true, false));
+            assert!(!state.should_ignore(false, false)); // controls hit
+            state.manual_passthrough = true;
+            assert!(state.should_ignore(false, true));
+            state.manual_passthrough = false;
+            assert!(!state.should_ignore(true, false));
+        }
+
+        #[derive(Default)]
+        struct FakeStyle {
+            styles: BTreeMap<isize, isize>,
+            children: Vec<isize>,
+            writes: Vec<(isize, isize)>,
+            frames: Vec<isize>,
+            resets: usize,
+            fail: Option<&'static str>,
+            repeat_fail: Option<(&'static str, usize)>,
+        }
+        impl FakeStyle {
+            fn fixture() -> Self {
+                Self {
+                    styles: [(1, 0x80), (2, 0x100), (3, TRANSPARENT | 0x200)].into(),
+                    children: vec![2, 3],
+                    ..Default::default()
+                }
+            }
+            fn check(&mut self, operation: &'static str) -> Result<(), String> {
+                if let Some((kind, remaining)) = self.repeat_fail.as_mut() {
+                    if *kind == operation && *remaining > 0 {
+                        *remaining -= 1;
+                        return Err(operation.into());
+                    }
+                }
+                if self.fail == Some(operation) {
+                    self.fail = None;
+                    Err(operation.into())
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        impl StyleApi for FakeStyle {
+            fn is_window(&mut self, h: isize) -> bool {
+                self.styles.contains_key(&h)
+            }
+            fn children(&mut self, _: isize) -> Result<Vec<isize>, String> {
+                self.check("enum")?;
+                Ok(self.children.clone())
+            }
+            fn read_style(&mut self, h: isize) -> Result<isize, String> {
+                self.check("read")?;
+                self.styles
+                    .get(&h)
+                    .copied()
+                    .ok_or_else(|| "invalid hwnd".into())
+            }
+            fn write_style(&mut self, h: isize, style: isize) -> Result<(), String> {
+                self.check("write")?;
+                self.styles.insert(h, style);
+                self.writes.push((h, style));
+                Ok(())
+            }
+            fn frame_changed(&mut self, h: isize) -> Result<(), String> {
+                self.check("frame")?;
+                self.frames.push(h);
+                Ok(())
+            }
+            fn clear_region(&mut self, _: isize) -> Result<(), String> {
+                self.check("reset")?;
+                self.resets += 1;
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn baseline_is_preserved_new_children_are_patched_and_unchanged_scans_do_not_write() {
+            let mut api = FakeStyle::fixture();
+            let mut state = StyleState::new(1);
+            let now = Instant::now();
+            state.sync(&mut api, true, false, now).unwrap();
+            assert_eq!(api.styles[&1], 0x80 | LAYERED | TRANSPARENT);
+            assert_eq!(state.children, [(2, false), (3, true)].into());
+            let before = (api.writes.len(), api.frames.len(), api.resets);
+            state.sync(&mut api, true, false, now).unwrap();
+            assert_eq!(before, (api.writes.len(), api.frames.len(), api.resets));
+            api.children.push(4);
+            api.styles.insert(4, 0x400);
+            state.sync(&mut api, true, false, now).unwrap();
+            assert_eq!(api.styles[&4], 0x400 | TRANSPARENT);
+            assert_eq!(state.children[&4], false);
+            state.sync(&mut api, false, false, now).unwrap();
+            assert_eq!(api.styles[&1], 0x80 | LAYERED);
+            assert_eq!(api.styles[&2], 0x100);
+            assert_eq!(api.styles[&3], 0x200 | TRANSPARENT);
+            assert_eq!(api.styles[&4], 0x400);
+            assert_eq!(api.resets, 1);
+        }
+        #[test]
+        fn vanished_and_invalid_children_are_evicted_and_reused_handles_get_a_new_baseline() {
+            let mut api = FakeStyle::fixture();
+            let mut state = StyleState::new(1);
+            let now = Instant::now();
+            state.sync(&mut api, true, false, now).unwrap();
+            api.children.retain(|h| *h != 2);
+            api.styles.remove(&3); // enumerated but !IsWindow
+            state.sync(&mut api, true, false, now).unwrap();
+            assert!(state.children.is_empty());
+            api.children = vec![2];
+            api.styles.insert(2, TRANSPARENT | 0x800);
+            state.sync(&mut api, false, false, now).unwrap();
+            assert!(state.children[&2]);
+            assert_eq!(api.styles[&2], TRANSPARENT | 0x800);
+            // A different/recreated root gets an independent reset and baseline lifetime.
+            let mut fresh = StyleState::new(1);
+            fresh.sync(&mut api, false, false, now).unwrap();
+            assert_eq!(api.resets, 2);
+        }
+        #[test]
+        fn pet_noactivate_is_gated_on_interaction_readiness_and_survives_framework_rewrites() {
+            let mut api = FakeStyle::fixture();
+            let mut state = StyleState::new(1);
+            let now = Instant::now();
+            state.sync(&mut api, false, false, now).unwrap();
+            assert_eq!(api.styles[&1] & NOACTIVATE, 0);
+            state.nonactivating = true;
+            state.sync(&mut api, false, false, now).unwrap();
+            assert_ne!(api.styles[&1] & NOACTIVATE, 0);
+            api.styles.insert(1, 0x80);
+            state.sync(&mut api, true, false, now).unwrap();
+            assert_ne!(api.styles[&1] & NOACTIVATE, 0);
+            assert_ne!(api.styles[&1] & LAYERED, 0);
+            assert!(!state.children[&2]);
+            assert_eq!(api.styles[&2] & NOACTIVATE, 0);
+        }
+
+        #[test]
+        fn framework_style_rewrites_are_repaired_without_clobbering_unowned_bits() {
+            let mut api = FakeStyle::fixture();
+            let mut state = StyleState::new(1);
+            let now = Instant::now();
+            state.sync(&mut api, true, false, now).unwrap();
+            api.styles.insert(1, 0x1000);
+            api.styles.insert(2, 0x2000);
+            api.styles.insert(3, 0x4000);
+            state.sync(&mut api, true, false, now).unwrap();
+            assert_eq!(api.styles[&1], 0x1000 | LAYERED | TRANSPARENT);
+
+            state.sync(&mut api, false, false, now).unwrap();
+            assert_eq!(api.styles[&2], 0x2000);
+            assert_eq!(api.styles[&3], 0x4000 | TRANSPARENT);
+            assert_eq!(api.resets, 1);
+        }
+        #[test]
+        fn every_native_failure_invalidates_cache_and_recovers_clickable_before_retry() {
+            for operation in ["enum", "read", "write", "frame", "reset"] {
+                let mut api = FakeStyle::fixture();
+                let mut state = StyleState::new(1);
+                let now = Instant::now();
+                state.sync(&mut api, false, false, now).unwrap();
+                if operation == "reset" {
+                    state.region_cleared = false;
+                }
+                api.fail = Some(operation);
+                assert!(
+                    state.sync(&mut api, true, false, now).is_err(),
+                    "{operation}"
+                );
+                assert_eq!(state.applied, None);
+                assert_eq!(api.styles[&1] & TRANSPARENT, 0);
+                assert_ne!(api.styles[&1] & LAYERED, 0);
+                assert_eq!(api.styles[&2] & TRANSPARENT, 0);
+                assert_ne!(api.styles[&3] & TRANSPARENT, 0);
+                state
+                    .sync(&mut api, true, false, now + Duration::from_millis(100))
+                    .unwrap();
+                assert_eq!(state.applied, None);
+                assert_eq!(api.styles[&1] & TRANSPARENT, 0);
+                state
+                    .sync(&mut api, true, false, now + Duration::from_millis(501))
+                    .unwrap();
+                assert_eq!(state.applied, Some(true));
+            }
+        }
+        #[test]
+        fn frame_partial_failure_retries_and_legacy_reset_is_once_after_success() {
+            let mut api = FakeStyle::fixture();
+            let mut state = StyleState::new(1);
+            let now = Instant::now();
+            api.fail = Some("frame");
+            assert!(state.sync(&mut api, true, true, now).is_err());
+            assert_eq!(state.applied, None);
+            assert!(state.frame_pending.contains(&1));
+            state.sync(&mut api, true, true, now).unwrap();
+            assert!(state.frame_pending.is_empty());
+            assert_eq!(api.resets, 1);
+            let counts = (api.writes.len(), api.frames.len());
+            state.sync(&mut api, true, true, now).unwrap();
+            assert_eq!((api.writes.len(), api.frames.len()), counts);
+            let mut fresh = StyleState::new(1);
+            api.fail = Some("reset");
+            assert!(fresh.sync(&mut api, false, true, now).is_err());
+            assert!(!fresh.region_cleared);
+            fresh.sync(&mut api, false, true, now).unwrap();
+            assert!(fresh.region_cleared);
+        }
+        #[test]
+        fn failed_recovery_never_commits_and_next_scan_still_restores_clickability() {
+            let mut api = FakeStyle::fixture();
+            let mut state = StyleState::new(1);
+            let now = Instant::now();
+            state.sync(&mut api, true, false, now).unwrap();
+            api.repeat_fail = Some(("read", 2));
+            let error = state.sync(&mut api, false, false, now).unwrap_err();
+            assert!(error.contains("clickable recovery"));
+            assert_eq!(state.applied, None);
+            state
+                .sync(&mut api, false, false, now + Duration::from_millis(80))
+                .unwrap();
+            assert_eq!(api.styles[&1] & TRANSPARENT, 0);
+            assert_eq!(api.styles[&2] & TRANSPARENT, 0);
+            assert_ne!(api.styles[&3] & TRANSPARENT, 0);
+            assert_eq!(state.applied, None);
+        }
+
+        #[test]
+        fn manual_override_is_not_silently_recovered_and_switch_off_restores_auto() {
+            let mut api = FakeStyle::fixture();
+            let mut state = StyleState::new(1);
+            let now = Instant::now();
+            state.sync(&mut api, true, true, now).unwrap();
+            api.fail = Some("enum");
+            assert!(state.sync(&mut api, true, true, now).is_err());
+            assert_eq!(state.applied, None);
+            assert_ne!(api.styles[&1] & TRANSPARENT, 0);
+            state.sync(&mut api, false, false, now).unwrap();
+            assert_eq!(state.applied, Some(false));
+            assert_eq!(api.styles[&1] & TRANSPARENT, 0);
+        }
+        #[test]
+        fn normal_and_edge_hit_testing_share_css_rectangles_and_fail_safe_inputs() {
+            let mut snapshot = SnapshotState::default();
+            snapshot.update(None, Some(areas(1)), 240.0, 380.0);
+            // No auto_hide / monitor-cut input exists: screen placement cannot change local hit semantics.
+            for point in [
+                (80.0, 150.0),
+                (20.0, 350.0),
+                (15.0, 320.0),
+                (20.0, 30.0),
+                (180.0, 100.0),
+            ] {
+                assert!(!snapshot.automatic_ignore(Some(point), 240.0, 380.0, 0.0));
+            }
+            assert!(snapshot.automatic_ignore(Some((239.0, 379.0)), 240.0, 380.0, 0.0));
+            assert!(!snapshot.automatic_ignore(None, 240.0, 380.0, 0.0));
+            assert!(!snapshot.automatic_ignore(Some((f64::NAN, 0.0)), 240.0, 380.0, 0.0));
+            assert!(!snapshot.automatic_ignore(Some((239.0, 379.0)), 240.0, 480.0, 0.0));
+            let empty = SnapshotState::default();
+            assert!(!empty.automatic_ignore(Some((0.0, 0.0)), 240.0, 380.0, 0.0));
+        }
+        #[test]
+        fn button_drag_release_grace_suspend_and_manual_have_explicit_priority() {
+            let mut snapshot = SnapshotState::default();
+            let mut lock = ButtonLock::default();
+            let t = Instant::now();
+            assert!(lock.decide(&snapshot, true, false, false, t));
+            assert!(!lock.decide(&snapshot, true, true, false, t));
+            assert!(!lock.decide(&snapshot, true, false, true, t));
+            assert!(!lock.decide(&snapshot, true, false, false, t));
+            assert!(!lock.decide(
+                &snapshot,
+                true,
+                false,
+                false,
+                t + Duration::from_millis(499)
+            ));
+            assert!(lock.decide(
+                &snapshot,
+                true,
+                false,
+                false,
+                t + Duration::from_millis(501)
+            ));
+            let mut editing = areas(1);
+            editing.suspend = true;
+            snapshot.update(None, Some(editing), 240.0, 380.0);
+            assert!(!lock.decide(&snapshot, true, false, false, t));
+            snapshot.manual_passthrough = true;
+            assert!(lock.decide(&snapshot, false, true, true, t));
+            snapshot.manual_passthrough = false;
+            assert!(!lock.decide(&snapshot, true, true, true, t));
+        }
+    }
+}
+
+// Windows adapter: entered only through schedule_pointer_poll on the main/UI thread.
 #[cfg(target_os = "windows")]
 mod win32_hit {
-    use super::InteractiveArea;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use super::{
+        pointer_passthrough::{ButtonLock, StyleApi, StyleState},
+        *,
+    };
+    use std::{cell::RefCell, ffi::c_void};
 
-    /// RECT 用于 Win32 CreateRectRgnIndirect / ExtCreateRegion
-    #[repr(C)]
-    #[derive(Debug, Clone, Copy)]
-    struct RECT {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-
-    /// RGNDATAHEADER（32 字节），iType=RDH_RECTANGLES(1)
-    #[repr(C)]
-    struct RgnDataHeader {
-        dw_size: u32,          // sizeof(RGNDATAHEADER) = 32
-        i_type: u32,           // RDH_RECTANGLES = 1
-        n_count: u32,
-        n_rgn_size: u32,
-        rc_bound: RECT,
-    }
-
+    #[link(name = "user32")]
     extern "system" {
-        fn GetWindowRect(hwnd: isize, rect: *mut RECT) -> i32;
-        fn SetWindowRgn(hwnd: isize, hrgn: isize, redraw: i32) -> i32;
-        fn CreateRectRgnIndirect(rect: *const RECT) -> isize;
-        fn ExtCreateRegion(
-            transform: *const std::ffi::c_void,
-            n_count: u32,
-            data: *const u8,
-        ) -> isize;
-        fn DeleteObject(obj: isize) -> i32;
+        fn SetWindowRgn(hwnd: isize, region: *mut c_void, redraw: i32) -> i32;
+        #[cfg_attr(target_pointer_width = "32", link_name = "GetWindowLongW")]
         fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+        #[cfg_attr(target_pointer_width = "32", link_name = "SetWindowLongW")]
         fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
-        fn SetLayeredWindowAttributes(
-            hwnd: isize,
-            color_key: u32,
-            alpha: u8,
-            flags: u32,
-        ) -> i32;
         fn SetWindowPos(
             hwnd: isize,
-            insert_after: isize,
-            x: i32, y: i32,
-            cx: i32, cy: i32,
+            after: isize,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
             flags: u32,
         ) -> i32;
+        fn EnumChildWindows(
+            parent: isize,
+            callback: Option<unsafe extern "system" fn(isize, isize) -> i32>,
+            parameter: isize,
+        ) -> i32;
+        fn IsWindow(hwnd: isize) -> i32;
     }
-
-    const GWL_EXSTYLE: i32 = -20;
-    const WS_EX_LAYERED: isize = 0x0008_0000;
-    const WS_EX_TRANSPARENT: isize = 0x0000_0020;
-    const LWA_ALPHA: u32 = 0x02;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOZORDER: u32 = 0x0004;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_FRAMECHANGED: u32 = 0x0020;
-
-    static PASSTHROUGH_ON: AtomicBool = AtomicBool::new(false);
-
-    /// 整窗穿透开关：LAYERED + LWA_ALPHA(255) + TRANSPARENT 三件套
-    pub unsafe fn set_full_passthrough(hwnd: isize, on: bool) -> bool {
-        let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        if on {
-            ex |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
-        } else {
-            ex &= !(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetLastError(error: u32);
+        fn GetLastError() -> u32;
+    }
+    fn error(operation: &str) -> String {
+        format!("{operation}: {}", std::io::Error::last_os_error())
+    }
+    struct Native;
+    impl StyleApi for Native {
+        fn is_window(&mut self, hwnd: isize) -> bool {
+            unsafe { IsWindow(hwnd) != 0 }
         }
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
-        if on {
-            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-        }
-        SetWindowPos(
-            hwnd, 0, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        ) != 0
-    }
-
-    pub fn passthrough_on() -> bool {
-        PASSTHROUGH_ON.load(Ordering::SeqCst)
-    }
-
-    pub fn toggle_passthrough(hwnd: isize) -> bool {
-        let current = PASSTHROUGH_ON.swap(!PASSTHROUGH_ON.load(Ordering::SeqCst), Ordering::SeqCst);
-        let on = !current;
-        unsafe { set_full_passthrough(hwnd, on) };
-        on
-    }
-
-    /// 分级穿透：把矩形列表打包成 region 并应用到窗口
-    /// region 外不显示也不吃鼠标；传入空 vec 时清除 region（还原矩形窗口）。
-    pub unsafe fn apply_hit_rects(
-        hwnd: isize,
-        rects: &[InteractiveArea],
-        scale_factor: f64,
-    ) {
-        if rects.is_empty() {
-            SetWindowRgn(hwnd, 0, 1);
-            return;
-        }
-        let to_physical = |v: f64| (v * scale_factor).round() as i32;
-        let mut raw: Vec<RECT> = rects
-            .iter()
-            .map(|r| {
-                let pad = 3i32; // 外扩防啃边
-                RECT {
-                    left: to_physical(r.x) - pad,
-                    top: to_physical(r.y) - pad,
-                    right: to_physical(r.x + r.width) + pad,
-                    bottom: to_physical(r.y + r.height) + pad,
+        fn children(&mut self, hwnd: isize) -> Result<Vec<isize>, String> {
+            unsafe extern "system" fn collect(hwnd: isize, parameter: isize) -> i32 {
+                // EnumChildWindows invokes synchronously; the stack Vec lives until it returns.
+                let children = unsafe { &mut *(parameter as *mut Vec<isize>) };
+                children.push(hwnd);
+                1 // never cancel enumeration
+            }
+            let mut children = Vec::<isize>::new();
+            unsafe {
+                SetLastError(0);
+                let result = EnumChildWindows(
+                    hwnd,
+                    Some(collect),
+                    (&mut children as *mut Vec<isize>) as isize,
+                );
+                // The documented return value is unused; zero alone is NOT an enumeration failure (empty tree).
+                if result == 0 && GetLastError() != 0 {
+                    return Err(error("EnumChildWindows"));
                 }
-            })
-            .collect();
-        if raw.len() == 1 {
-            let hrgn = CreateRectRgnIndirect(&raw[0]);
-            SetWindowRgn(hwnd, hrgn, 1);
+            }
+            Ok(children)
+        }
+        fn read_style(&mut self, hwnd: isize) -> Result<isize, String> {
+            unsafe {
+                SetLastError(0);
+                let style = GetWindowLongPtrW(hwnd, -20);
+                if style == 0 && GetLastError() != 0 {
+                    Err(error("GetWindowLongPtrW"))
+                } else {
+                    Ok(style)
+                }
+            }
+        }
+        fn write_style(&mut self, hwnd: isize, style: isize) -> Result<(), String> {
+            unsafe {
+                SetLastError(0);
+                if SetWindowLongPtrW(hwnd, -20, style) == 0 && GetLastError() != 0 {
+                    Err(error("SetWindowLongPtrW"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        fn frame_changed(&mut self, hwnd: isize) -> Result<(), String> {
+            // NOMOVE | NOSIZE | NOZORDER | NOACTIVATE | FRAMECHANGED; EXSTYLE.NOACTIVATE is never set here.
+            if unsafe {
+                SetWindowPos(
+                    hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020,
+                )
+            } == 0
+            {
+                Err(error("SetWindowPos"))
+            } else {
+                Ok(())
+            }
+        }
+        fn clear_region(&mut self, hwnd: isize) -> Result<(), String> {
+            // This is the ONLY SetWindowRgn call: one successful legacy reset per HWND lifetime.
+            if unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) } == 0 {
+                Err(error("SetWindowRgn reset"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+    struct UiState {
+        hwnd: isize,
+        styles: StyleState,
+        button: ButtonLock,
+        last_error: Option<String>,
+    }
+    thread_local! { static UI: RefCell<Option<UiState>> = const { RefCell::new(None) }; }
+
+    pub(super) fn poll(app: &AppHandle) {
+        // No native input polling is performed by the worker/settle thread.
+        let down = unsafe { (GetAsyncKeyState(0x01) as u16 & 0x8000) != 0 };
+        WINDOWS_PRIMARY_DOWN.store(down, Ordering::SeqCst);
+        let Some(window) = app.get_webview_window(WIDGET_LABEL) else {
+            UI.with(|state| *state.borrow_mut() = None);
             return;
-        }
-        // 多个矩形时用 ExtCreateRegion 一次创建
-        let hdr_size = std::mem::size_of::<RgnDataHeader>();
-        let rect_size = std::mem::size_of::<RECT>();
-        let buf_size = hdr_size + raw.len() * rect_size;
-        let mut buf = vec![0u8; buf_size];
-        let hdr = buf.as_mut_ptr() as *mut RgnDataHeader;
-        (*hdr).dw_size = hdr_size as u32;
-        (*hdr).i_type = 1; // RDH_RECTANGLES
-        (*hdr).n_count = raw.len() as u32;
-        (*hdr).n_rgn_size = (raw.len() * rect_size) as u32;
-        // 整体外扩包围盒
-        let mut bound = RECT { left: i32::MAX, top: i32::MAX, right: i32::MIN, bottom: i32::MIN };
-        for r in &raw {
-            bound.left = bound.left.min(r.left);
-            bound.top = bound.top.min(r.top);
-            bound.right = bound.right.max(r.right);
-            bound.bottom = bound.bottom.max(r.bottom);
-        }
-        (*hdr).rc_bound = bound;
-        std::ptr::copy_nonoverlapping(
-            raw.as_ptr(),
-            buf.as_mut_ptr().add(hdr_size) as *mut RECT,
-            raw.len(),
-        );
-        let hrgn = ExtCreateRegion(std::ptr::null(), buf_size as u32, buf.as_ptr());
-        if hrgn != 0 {
-            SetWindowRgn(hwnd, hrgn, 1);
-        }
+        };
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        let handle = hwnd.0 as isize;
+        UI.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.as_ref().is_none_or(|old| old.hwnd != handle) {
+                *slot = Some(UiState {
+                    hwnd: handle,
+                    styles: StyleState::new(handle),
+                    button: ButtonLock::default(),
+                    last_error: None,
+                });
+            }
+            let ui = slot.as_mut().expect("initialized above");
+            // Clone under a short lock; never call window/native APIs while holding the snapshot mutex.
+            let Some(runtime) = app.try_state::<WidgetRuntimeState>() else {
+                return;
+            };
+            let snapshot = runtime
+                .interactive
+                .lock()
+                .map(|s| s.clone())
+                .map_err(|_| ());
+            let now = Instant::now();
+            ui.styles.nonactivating = crate::composer::is_ready(app);
+            let mut api = Native;
+            let result = match snapshot {
+                Err(_) => Err(ui.styles.failure(
+                    &mut api,
+                    false,
+                    "Widget snapshot mutex poisoned".into(),
+                    now,
+                )),
+                Ok(snapshot) if snapshot.manual_passthrough => {
+                    // Manual passthrough must not depend on cursor/DPI/viewport reads succeeding.
+                    let wanted = ui.button.decide(
+                        &snapshot,
+                        false,
+                        down,
+                        runtime.dragging.load(Ordering::SeqCst),
+                        now,
+                    );
+                    ui.styles.sync(&mut api, wanted, true, now)
+                }
+                Ok(snapshot) => {
+                    let geometry = (|| -> Result<_, String> {
+                        let size = window.inner_size().map_err(|e| e.to_string())?;
+                        let origin = window.inner_position().map_err(|e| e.to_string())?;
+                        let scale = window.scale_factor().map_err(|e| e.to_string())?;
+                        if !scale.is_finite() || scale <= 0.0 {
+                            return Err("Invalid widget DPI".into());
+                        }
+                        let mut cursor = ScreenPoint::default();
+                        if unsafe { GetCursorPos(&mut cursor) } == 0 {
+                            return Err(error("GetCursorPos"));
+                        }
+                        Ok((
+                            (cursor.x as f64 - origin.x as f64) / scale,
+                            (cursor.y as f64 - origin.y as f64) / scale,
+                            size.width as f64 / scale,
+                            size.height as f64 / scale,
+                        ))
+                    })();
+                    match geometry {
+                        Err(error) => Err(ui.styles.failure(
+                            &mut api,
+                            snapshot.manual_passthrough,
+                            error,
+                            now,
+                        )),
+                        Ok((x, y, width, height)) => {
+                            let margin = if ui.styles.applied == Some(false) {
+                                WIDGET_POINTER_GRAB_MARGIN
+                            } else {
+                                0.0
+                            };
+                            let base =
+                                snapshot.automatic_ignore(Some((x, y)), width, height, margin);
+                            let wanted = ui.button.decide(
+                                &snapshot,
+                                base,
+                                down,
+                                runtime.dragging.load(Ordering::SeqCst),
+                                now,
+                            );
+                            ui.styles
+                                .sync(&mut api, wanted, snapshot.manual_passthrough, now)
+                        }
+                    }
+                }
+            };
+            if let Err(error) = result {
+                if ui.last_error.as_ref() != Some(&error) {
+                    eprintln!("Qiling widget passthrough failed: {error}");
+                    ui.last_error = Some(error);
+                }
+            }
+        });
     }
 }
 
@@ -2521,9 +3353,19 @@ mod win32_hit {
 pub fn toggle_widget_passthrough(app: AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "windows")]
     {
-        let window = widget_window(&app)?;
-        let hwnd = window.hwnd().map_err(|e| format!("获取窗口句柄失败: {e}"))?;
-        return Ok(win32_hit::toggle_passthrough(hwnd.0 as isize));
+        let state = app
+            .try_state::<WidgetRuntimeState>()
+            .ok_or_else(|| "挂件运行状态不可用".to_string())?;
+        let mut guard = state
+            .interactive
+            .lock()
+            .map_err(|_| "指针状态不可用".to_string())?;
+        guard.manual_passthrough = !guard.manual_passthrough;
+        let wanted = guard.manual_passthrough;
+        drop(guard);
+        // Manual changes request an immediate scan, using the same single UI-thread writer.
+        schedule_pointer_poll(&app)?;
+        return Ok(wanted);
     }
     #[cfg(not(target_os = "windows"))]
     {

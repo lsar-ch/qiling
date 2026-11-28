@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { animalMotionMetrics, resolveAnimalClip } from "./animalMotion";
+import {
+  animalMotionMetrics,
+  canPlayLocomotion,
+  isLocomotionClip,
+  isQuietIdleClip,
+  resolveAnimalClip,
+} from "./animalMotion";
 import type { AnimalMotionConfig } from "../api";
 
 const config: AnimalMotionConfig = {
@@ -8,7 +14,7 @@ const config: AnimalMotionConfig = {
   motionSet: "cat_v1",
   actions: {
     idle: [{ clip: "sit_idle" }],
-    executing: [{ clip: "walk" }],
+    project: [{ clip: "walk" }],
     success: [{ clip: "jump" }],
   },
   fallbacks: { idle: ["walk"] },
@@ -17,7 +23,7 @@ const config: AnimalMotionConfig = {
 describe("animal motion resolution", () => {
   it("用配置选择抽象动作，而不是把猫狗名写死在前端", () => {
     expect(resolveAnimalClip(config, "idle", ["sit_idle", "walk"])).toBe("sit_idle");
-    expect(resolveAnimalClip(config, "executing", ["walk", "run"])).toBe("walk");
+    expect(resolveAnimalClip(config, "project", ["walk", "run"])).toBe("walk");
   });
 
   it("固定动作缺 clip 时不会回退成移动动作", () => {
@@ -33,27 +39,27 @@ describe("animal motion resolution", () => {
 
     expect(resolveAnimalClip(locomotionOnly, "idle", ["walk", "idle"])).toBe("idle");
     expect(resolveAnimalClip(locomotionOnly, "success", ["run"])).toBeNull();
-    expect(resolveAnimalClip(config, "executing", ["run", "walk"])).toBe("walk");
+    expect(resolveAnimalClip(config, "project", ["run", "walk"])).toBe("walk");
   });
 
   it("识别配置里尚未补上资产的 trigger", () => {
     expect(animalMotionMetrics(config, ["idle", "click"]).missing).toContain("click");
-    expect(animalMotionMetrics(config, ["idle", "executing", "success"]).resolved).toBe(true);
+    expect(animalMotionMetrics(config, ["idle", "project", "success"]).resolved).toBe(true);
   });
 
   it("兼容旧式单对象和字符串动作配置", () => {
     const legacy = {
       actions: {
         idle: { clip: "sit_idle" },
-        executing: ["walk", { clip: "run", weight: 0.5 }],
+        project: ["walk", { clip: "run", weight: 0.5 }],
       },
       fallbacks: { idle: { clip: "walk" } },
     } as unknown as AnimalMotionConfig;
 
     expect(resolveAnimalClip(legacy, "idle", ["sit_idle", "walk"])).toBe("sit_idle");
-    expect(resolveAnimalClip(legacy, "executing", ["walk", "run"])).toBe("walk");
+    expect(resolveAnimalClip(legacy, "project", ["walk", "run"])).toBe("walk");
     expect(resolveAnimalClip(legacy, "missing", ["run"])).toBeNull();
-    expect(animalMotionMetrics(legacy, ["idle", "executing"])).toEqual({
+    expect(animalMotionMetrics(legacy, ["idle", "project"])).toEqual({
       missing: [],
       resolved: true,
     });
@@ -73,5 +79,45 @@ describe("animal motion resolution", () => {
       "idle",
       "executing",
     ]);
+  });
+});
+
+describe("走跑 clip 硬护栏", () => {
+  it("四个位移 clip 全被识别，撒娇与起身过渡不属于安静待机", () => {
+    for (const clip of ["walk", "run", "batch_walk", "batch_run"]) {
+      expect(isLocomotionClip(clip)).toBe(true);
+      expect(isQuietIdleClip(clip)).toBe(false);
+    }
+    expect(isLocomotionClip("WALK")).toBe(true);
+    expect(isLocomotionClip("sit_idle")).toBe(false);
+    expect(isQuietIdleClip("batch_sajiao")).toBe(false);
+    expect(isQuietIdleClip("sit_idle")).toBe(true);
+    expect(isQuietIdleClip("batch_idle")).toBe(true);
+  });
+
+  it("窗口静止或角色正对屏幕时禁止位移", () => {
+    expect(canPlayLocomotion(null, "right")).toBe(false);
+    expect(canPlayLocomotion("walk", "front")).toBe(false);
+    expect(canPlayLocomotion("run", "left")).toBe(true);
+    expect(canPlayLocomotion("walk", "right")).toBe(true);
+  });
+
+  it("静止态的 project 不再解析到 stand_up / walk，而是安静坐姿", () => {
+    const stationary = {
+      actions: {
+        idle: [{ clip: "sit_idle" }],
+        project: [{ clip: "stand_up" }, { clip: "walk" }],
+      },
+      fallbacks: { idle: ["sit_idle"] },
+    } as unknown as AnimalMotionConfig;
+    const available = ["sit_idle", "stand_up", "walk"];
+
+    expect(resolveAnimalClip(stationary, "project", available)).toBe("stand_up");
+    expect(
+      resolveAnimalClip(stationary, "project", available, { allowLocomotion: false }),
+    ).toBe("sit_idle");
+    expect(
+      resolveAnimalClip(stationary, "project", ["walk"], { allowLocomotion: false }),
+    ).toBeNull();
   });
 });

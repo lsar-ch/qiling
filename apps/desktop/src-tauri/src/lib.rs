@@ -16,10 +16,19 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 mod widget;
+mod composer;
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClosePolicy { Composer, MainUi, Shutdown }
+fn close_policy(label: &str) -> ClosePolicy {
+    match label { "composer" => ClosePolicy::Composer, "main_ui" => ClosePolicy::MainUi, _ => ClosePolicy::Shutdown }
+}
 
 const SERVICE_PORT: u16 = 8736;
 /// 主界面可见性事件：主界面据此让出/收回语音租约，挂件据此立即重探租约。
 const MAIN_UI_VISIBILITY: &str = "main-ui-visibility";
+/// 输入窗口焦点变化：composer 端据此做 200ms 防抖关闭，失焦不清草稿。
+const COMPOSER_FOCUS_CHANGED: &str = "composer-focus-changed";
 /// 挂件要求主界面切到指定会话：主界面据此加载长回复所在的会话。
 const MAIN_UI_OPEN_CONVERSATION: &str = "main-ui-open-conversation";
 const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -577,6 +586,120 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// 检查 8736 端口占用状态，供前端判断端口冲突。
+#[tauri::command]
+fn check_port_status() -> String {
+    if service_health_ok() {
+        return "healthy".to_string();
+    }
+    if service_port_open() {
+        return "port_occupied".to_string();
+    }
+    "free".to_string()
+}
+
+/// 备份关键数据到 data/backups/，返回备份目录路径。
+#[tauri::command]
+fn backup_data(state: State<'_, ChildState>) -> Result<String, String> {
+    let shared = state.0.lock().map_err(|_| "服务状态锁不可用".to_string())?;
+    let home = shared.home_root.clone().ok_or("未找到运行目录".to_string())?;
+    let backup_root = home.join("data").join("backups");
+    fs::create_dir_all(&backup_root).map_err(|e| format!("创建备份目录失败: {e}"))?;
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let dir = backup_root.join(format!("backup-{}", ts));
+    fs::create_dir_all(&dir).map_err(|e| format!("创建备份失败: {e}"))?;
+    let settings_path = home.join("data").join("settings.local.json");
+    if settings_path.is_file() {
+        let raw = fs::read_to_string(&settings_path).unwrap_or_default();
+        fs::write(dir.join("settings.local.json"), sanitize_secrets(&raw)).map_err(|e| format!("保存设置失败: {e}"))?;
+    }
+    if let Ok(snapshot) = fetch_health_snapshot() {
+        fs::write(dir.join("health-snapshot.txt"), sanitize_secrets(&snapshot)).ok();
+    }
+    fs::write(dir.join("version.txt"), format!("qiling-desktop v{}
+{}", qiling_version(), os_info())).ok();
+    Ok(dir.display().to_string())
+}
+
+/// 重启 AI 服务：只杀自己子进程，不扫端口杀别人，然后拉起新进程。
+#[tauri::command]
+fn restart_ai_service(app: AppHandle, state: State<'_, ChildState>) -> Result<String, String> {
+    // 仅终止自己的子进程，不调用 kill_listeners_on_port。
+    {
+        if let Some(child_state) = app.try_state::<ChildState>() {
+            if let Ok(mut shared) = child_state.0.lock() {
+                if let Some(mut child) = shared.child.take() {
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let group = format!("-{}", child.id());
+                        let _ = Command::new("/bin/kill")
+                            .args(["-TERM", &group])
+                            .output();
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+    }
+    // 短等让端口释放
+    thread::sleep(Duration::from_millis(300));
+    // 检查端口是否被他人占用
+    if service_port_open() && !service_health_ok() {
+        return Err(format!("端口 {SERVICE_PORT} 已被其他进程占用，请先关闭占用进程后再重启"));
+    }
+    {
+        let mut shared = state.0.lock().map_err(|_| "服务状态锁不可用".to_string())?;
+        start_service(&mut shared);
+    }
+    let deadline = Instant::now() + SERVICE_START_TIMEOUT;
+    while !service_health_ok() {
+        if Instant::now() >= deadline {
+            return Err("重启后 AI 服务未在超时内就绪".to_string());
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    Ok("AI 服务已重启".to_string())
+}
+
+/// 导出诊断包：收集 health 快照、脱敏日志尾，写至 data/run/diagnostics/。
+#[tauri::command]
+fn export_diagnostics(state: State<'_, ChildState>) -> Result<String, String> {
+    let shared = state.0.lock().map_err(|_| "服务状态锁不可用".to_string())?;
+    let home = shared.home_root.clone().ok_or("未找到运行目录（QILING_HOME）".to_string())?;
+    let diag_dir = home.join("data").join("run").join("diagnostics");
+    fs::create_dir_all(&diag_dir).map_err(|e| format!("创建诊断目录失败: {e}"))?;
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let file_path = diag_dir.join(format!("diagnostics-{ts}.txt"));
+    let mut content = String::new();
+    content.push_str("=== 栖灵诊断报告 ===\n");
+    content.push_str(&format!("生成时间: {ts}\n"));
+    content.push_str(&format!("服务版本: {}\n", qiling_version()));
+    content.push_str(&format!("系统: {}\n", os_info()));
+    content.push_str("\n=== AI 服务健康快照 ===\n");
+    match fetch_health_snapshot() {
+        Ok(snapshot) => content.push_str(&sanitize_secrets(&snapshot)),
+        Err(e) => content.push_str(&format!("无法获取: {}\n", e)),
+    }
+    content.push_str("\n=== AI 服务日志（尾部，已脱敏） ===\n");
+    let ai_log = home.join("data").join("run").join("ai-service.log");
+    match read_log_tail_sanitized(&ai_log) {
+        Some(tail) => content.push_str(&tail),
+        None => content.push_str("(无日志)\n"),
+    }
+    content.push_str("\n=== 桌面日志（尾部，已脱敏） ===\n");
+    let desktop_log = home.join("data").join("run").join("desktop.log");
+    match read_log_tail_sanitized(&desktop_log) {
+        Some(tail) => content.push_str(&tail),
+        None => content.push_str("(无日志)\n"),
+    }
+    content.push_str("\n（诊断包已排除密钥与凭据信息）\n");
+    fs::write(&file_path, &content).map_err(|e| format!("写入诊断包失败: {e}"))?;
+    Ok(file_path.display().to_string())
+}
+
+
+
 fn kill_child(app: &AppHandle) {
     if let Some(state) = app.try_state::<ChildState>() {
         if let Ok(mut shared) = state.0.lock() {
@@ -598,6 +721,75 @@ fn kill_child(app: &AppHandle) {
         }
     }
 }
+
+/// 读取诊断日志时保留的最大尾部字节数。
+const LOG_TAIL_BYTES_DIAG: usize = 200 * 1024;
+
+/// 获取 AI 服务 /api/health 快照文本。
+fn fetch_health_snapshot() -> Result<String, String> {
+    let mut stream = TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], SERVICE_PORT)),
+        SERVICE_PROBE_TIMEOUT,
+    ).map_err(|e| format!("连接 AI 服务失败: {e}"))?;
+    let _ = stream.set_read_timeout(Some(SERVICE_PROBE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(SERVICE_PROBE_TIMEOUT));
+    stream
+        .write_all(b"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .map_err(|e| format!("请求发送失败: {e}"))?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response).map_err(|e| format!("读取响应失败: {e}"))?;
+    Ok(response)
+}
+
+/// 读取日志尾部（≤200KB），脱敏后返回；文件不存在/读失败返回 None。
+fn read_log_tail_sanitized(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let tail = tail_bytes(&raw, LOG_TAIL_BYTES_DIAG);
+    Some(sanitize_secrets(&tail))
+}
+
+/// 取字符串末尾最多 max_bytes 字节（保持 UTF-8 边界）。
+fn tail_bytes(text: &str, max_bytes: usize) -> String {
+    let len = text.len();
+    if len <= max_bytes {
+        return text.to_string();
+    }
+    let mut start = len - max_bytes;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_string()
+}
+
+/// 脱敏：移除 api_key、sk-、Bearer、token= 等模式所在行；不保留敏感片段。
+fn sanitize_secrets(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            !(lower.contains("api_key") || lower.contains("sk-") || lower.contains("bearer") || lower.contains("token=") || lower.contains("secret") || lower.contains("volc_access_token") || lower.contains("dashscope_api_key") || lower.contains("minimax_api_key") || lower.contains("openai_api_key"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 返回服务版本字符串。
+fn qiling_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// 返回 OS 标识。
+fn os_info() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macOS"
+    } else if cfg!(target_os = "windows") {
+        "Windows"
+    } else if cfg!(target_os = "linux") {
+        "Linux"
+    } else {
+        "unknown"
+    }
+}
+
 
 /// 端口兜底：回收仍在监听本项目服务端口的进程（uvicorn 偶发漏网时）。
 /// 只作用于 127.0.0.1 的该端口，不触碰其它程序。
@@ -638,6 +830,7 @@ pub fn run() {
                 }
             }
             app.manage(widget::WidgetRuntimeState::new(app.handle().clone()));
+            composer::init(app.handle()).map_err(std::io::Error::other)?;
             // macOS：挂件必须常驻所有桌面 Space（CanJoinAllSpaces），否则切 Space
             // 或其他应用全屏时挂件被留在原 Space，表现成“随机消失”。
             if let Some(widget_window) = app.get_webview_window(widget::WIDGET_LABEL) {
@@ -707,6 +900,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            composer::composer_ready,
+            composer::composer_publish,
+            composer::composer_request,
+            composer::composer_ack,
+            composer::composer_claim,
             ensure_service,
             service_status,
             open_main_ui,
@@ -725,24 +923,35 @@ pub fn run() {
             widget::resize_widget_height,
             widget::system_idle_seconds,
             widget::move_widget_to,
+            check_port_status,
+            backup_data,
+            restart_ai_service,
+            export_diagnostics,
             widget::list_desktop_work_areas,
             widget::toggle_widget_passthrough,
             quit_app
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
-                if window.label() == "main_ui" {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    // 隐藏（关闭按钮走 hide，不是最小化/失焦）= 用户大概率转闲聊：
-                    // 通知主界面让出语音租约，挂件才能自动接管「听」。
-                    let _ = window.app_handle().emit(MAIN_UI_VISIBILITY, false);
-                } else {
-                    let app = window.app_handle().clone();
-                    kill_child(&app);
+                match close_policy(window.label()) {
+                    ClosePolicy::Composer => { api.prevent_close(); let _ = composer::hide(window.app_handle()); }
+                    ClosePolicy::MainUi => {
+                        api.prevent_close(); let _ = window.hide();
+                        let _ = window.app_handle().emit(MAIN_UI_VISIBILITY, false);
+                    }
+                    ClosePolicy::Shutdown => { let app = window.app_handle().clone(); kill_child(&app); }
                 }
             }
+            WindowEvent::Focused(focused) if window.label() == "composer" => {
+                let _ = window
+                    .app_handle()
+                    .emit_to("composer", COMPOSER_FOCUS_CHANGED, *focused);
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } if window.label() == "widget" => {
+                composer::request_anchor(window.app_handle());
+            }
             WindowEvent::Moved(_) if window.label() == "widget" => {
+                composer::request_anchor(window.app_handle());
                 if let Some(state) = window
                     .app_handle()
                     .try_state::<widget::WidgetRuntimeState>()
@@ -763,6 +972,21 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn composer_close_only_hides_and_never_selects_backend_shutdown() {
+        assert_eq!(super::close_policy("composer"), super::ClosePolicy::Composer);
+        assert_eq!(super::close_policy("main_ui"), super::ClosePolicy::MainUi);
+        assert_eq!(super::close_policy("main"), super::ClosePolicy::Shutdown);
+    }
+
+    #[test]
+    fn composer_focus_loss_is_emitted_from_native_window_event() {
+        assert_eq!(super::COMPOSER_FOCUS_CHANGED, "composer-focus-changed");
+        let runtime = include_str!("lib.rs");
+        assert!(runtime.contains("WindowEvent::Focused(focused)"));
+        assert!(runtime.contains("emit_to(\"composer\", COMPOSER_FOCUS_CHANGED, *focused)"));
+    }
+
     use super::{page_fragment, tail_text};
 
     #[test]
@@ -781,5 +1005,48 @@ mod tests {
         assert_eq!(page_fragment(Some("../evil".to_string())), "");
         assert_eq!(page_fragment(Some("chat?x=1".to_string())), "");
         assert_eq!(page_fragment(Some("a".repeat(17))), "");
+    }
+}
+
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_secrets_removes_api_key_patterns() {
+        let input = "normal line\nline with api_key=sk-test-secret-should-not-leak\nmore normal\nline with Bearer token here\nanother api_key value\n";
+        let output = sanitize_secrets(input);
+        assert!(!output.contains("sk-test-secret-should-not-leak"));
+        assert!(!output.contains("api_key"));
+        assert!(!output.contains("Bearer"));
+        assert!(output.contains("normal line"));
+        assert!(output.contains("more normal"));
+    }
+
+    #[test]
+    fn sanitize_secrets_removes_env_key_names() {
+        let input = "OPENAI_API_KEY=sk-abc123\nDASHSCOPE_API_KEY=das-xyz\nMINIMAX_API_KEY=mm-456\nVOLC_ACCESS_TOKEN=volc-789\nok line\n";
+        let output = sanitize_secrets(input);
+        assert!(!output.contains("sk-abc123"));
+        assert!(!output.contains("OPENAI_API_KEY"));
+        assert!(!output.contains("DASHSCOPE_API_KEY"));
+        assert!(!output.contains("MINIMAX_API_KEY"));
+        assert!(!output.contains("VOLC_ACCESS_TOKEN"));
+        assert!(output.contains("ok line"));
+    }
+
+    #[test]
+    fn tail_bytes_respects_utf8_boundaries() {
+        let text = "hello world this is a test";
+        let tail = tail_bytes(text, 10);
+        assert_eq!(tail, " is a test");
+    }
+
+    #[test]
+    fn tail_bytes_returns_full_if_shorter() {
+        let text = "short";
+        let tail = tail_bytes(text, 1000);
+        assert_eq!(tail, "short");
     }
 }

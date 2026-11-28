@@ -115,6 +115,8 @@ class SettingsUpdate(BaseModel):
     voice_auto_speak: bool | None = None
     activation_enabled: bool | None = None
     activation_default_state: str | None = None
+    voice_interruption_enabled: bool | None = None
+    voice_auto_barge_in: bool | None = None
     voice_speed: float | None = Field(default=None, ge=0.5, le=2.0)
     voice_pitch: float | None = Field(default=None, ge=0.5, le=2.0)
     voice_volume: float | None = Field(default=None, ge=0.0, le=2.0)
@@ -330,6 +332,8 @@ async def update_settings(payload: SettingsUpdate, request: Request) -> dict[str
         "voice_auto_speak",
         "activation_enabled",
         "activation_default_state",
+        "voice_interruption_enabled",
+        "voice_auto_barge_in",
         "voice_speed",
         "voice_pitch",
         "voice_volume",

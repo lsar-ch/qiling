@@ -87,7 +87,7 @@ function SkillDrawer({
       >
         <div className="flex items-start justify-between gap-3 mb-4">
           <div>
-            <h3 className="text-base font-semibold text-ink">{skill.name}</h3>
+            <h3 className="card-title text-base font-semibold text-ink">{skill.name}</h3>
             <p className="text-xs text-muted mt-1">{skill.description}</p>
           </div>
           <button
@@ -193,7 +193,7 @@ function AddSkillDialog({
         className="w-full max-w-md bg-surface rounded-xl p-6 mx-4"
         onClick={(event) => event.stopPropagation()}
       >
-        <h3 className="text-base font-semibold text-ink mb-4">添加技能</h3>
+        <h3 className="card-title text-base font-semibold text-ink mb-4">添加技能</h3>
         <div className="flex gap-2 mb-4">
           <button
             className={`flex-1 px-3 py-2 rounded-lg text-sm ${
@@ -327,7 +327,7 @@ function AddMcpDialog({
         className="w-full max-w-md bg-surface rounded-xl p-6 mx-4"
         onClick={(event) => event.stopPropagation()}
       >
-        <h3 className="text-base font-semibold text-ink mb-4">添加 MCP 服务器</h3>
+        <h3 className="card-title text-base font-semibold text-ink mb-4">添加 MCP 服务器</h3>
         <div className="flex flex-col gap-3">
           <label className="text-xs text-muted">
             ID
@@ -530,7 +530,7 @@ function McpPanel() {
           {servers.map((server) => (
             <div key={server.id} className={CARD_CLS}>
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-ink truncate">{server.id}</h3>
+                <h3 className="card-title text-sm font-semibold text-ink truncate">{server.id}</h3>
                 <McpStatusTag server={server} />
               </div>
               <p className="text-xs text-muted leading-relaxed line-clamp-2">
@@ -608,7 +608,7 @@ function McpPanel() {
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 mb-4">
-              <h3 className="text-base font-semibold text-ink">{viewing.server.id} 工具</h3>
+              <h3 className="card-title text-base font-semibold text-ink">{viewing.server.id} 工具</h3>
               <button
                 className="text-sm text-muted px-2 py-1 rounded hover:bg-surface-tertiary"
                 onClick={() => setViewing(null)}
@@ -671,7 +671,7 @@ function AgentDirectoryPanel() {
           return <article key={item.name} className="py-4 grid grid-cols-1 lg:grid-cols-[minmax(12rem,1fr)_2fr_auto] gap-3 items-start">
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm font-semibold text-ink">{item.label}</h3>
+                <h3 className="card-title text-sm font-semibold text-ink">{item.label}</h3>
                 <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${status?.available ? "bg-ok-50 text-ok" : "bg-surface-tertiary text-muted"}`}>{statusLabel}</span>
                 {item.name === defaultExecutor && <span className="text-[10px] text-brand">默认</span>}
               </div>
@@ -749,7 +749,7 @@ function WorkflowPanel({
     <section className="rounded-lg border border-line bg-surface-secondary p-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-ink">实现 → 审查</h2>
+          <h2 className="card-title text-sm font-semibold text-ink">实现 → 审查</h2>
           <p className="mt-1 text-xs text-muted">两步串行运行；审查 Agent 只会在实现完成后启动。</p>
         </div>
         {workflow && <span className="text-[10px] text-muted">{statusText}</span>}
@@ -900,7 +900,7 @@ export default function ExtensionsPage() {
                         className="text-left min-w-0"
                         onClick={() => setSelected(skill)}
                       >
-                        <h3 className="text-sm font-semibold text-ink truncate">{skill.name}</h3>
+                        <h3 className="card-title text-sm font-semibold text-ink truncate">{skill.name}</h3>
                       </button>
                       <SourceTag source={skill.source} />
                     </div>
@@ -1050,7 +1050,7 @@ function OfficeToolsPanel() {
             {tools.map((tool) => (
               <div key={tool.name} className={CARD_CLS}>
                 <div className="flex items-start justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-ink min-w-0 break-anywhere">
+                  <h3 className="card-title text-sm font-semibold text-ink min-w-0 break-anywhere">
                     {tool.label}
                   </h3>
                   <span

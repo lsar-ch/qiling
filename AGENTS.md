@@ -34,6 +34,7 @@ Obsidian 记忆库：
 
 本项目是 栖灵 桌面 AI 助理。
 
+- **最新动态（2026-11-26，Asia/Shanghai）· 猫科—蓝猫眼球驱动已实测可驱动**：正式 persona `pet_cat_walk_test` 已在真实 Tauri 挂件验证通过水平视线（运行时旋转 `eye_master.L/R`，约 ±0.25 rad）与眨眼（短暂隐藏 `EyeL`/`EyeR`，200ms / 随机 2–6 秒）。垂直视线未启用（转 `eye_master` 会露白球，须改资产而非改参数）。已否决「去 skin」与 `DetachedBindMode`（真机会脱离头骨）。**正式 GLB 未改动**，纯代码修正即可生效。不要重复试错已否决方案。权威进度：`work/eye-gaze-20261126/PROGRESS.md`（细节与证据见同目录 `VERIFICATION.md`）。规范口径见 Obsidian `栖灵Desktop/04-角色卡与表现/蓝猫动画方案/猫类Rigify动作制作与导出标准-v1.0-2026-11-26.md` 第 6.1 节。
 - 新架构主线：`apps/`、`services/`、`packages/`、`docs/`
 - 早期原型：`src/`，仅作参考，不作为新架构主运行入口
 - 已完成：Step 1-3、Step 4 语音闭环、Step 4.5 设置与角色配置、Step 5 本地项目记忆/Obsidian 三档模式、Step 6 任务分流主链路；Step 7 执行器目录与 Codex ACP 真实执行已完成，包括 6 个默认执行器的配置驱动目录（`config/agents.yaml`）、`AgentRunManager`、Codex ACP/stdio 真实提交/取消/授权、`/api/agent-runs` 与前端真实运行控件；Step 8 自动化回归与 Codex 真实 `read-only` 任务已通过（`task_eff6a657ae`）
@@ -42,6 +43,8 @@ Obsidian 记忆库：
 - 顺序：V2 P1 已按 `docs/V2-P1-PROGRESS-2026-09-18.md` 与 `docs/V2-P1-TASK-CARDS.md` 完成；其余 V2 收尾见 `docs/HANDOVER-2026-09-17.md` 第 4 节
 
 继续工作前优先阅读：
+
+- **近期专题（2026-11-26）：** `work/eye-gaze-20261126/PROGRESS.md`（猫科—蓝猫眼球水平视线 + 眨眼已真机验证通过；勿重复试错已否决方案；细节见同目录 `VERIFICATION.md`）
 
 1. `docs/HANDOVER-2026-11-02-蓝猫动画阶段交接.md`（**最近一次专题交接：蓝猫 GLB 动作路线、当前进度、retarget 踩坑、下一刀**）
    - 上一份全局交接：`docs/HANDOVER-2026-10-22.md`

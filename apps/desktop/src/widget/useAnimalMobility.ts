@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { advanceUnlessPaused } from "./mobilityPause";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -21,6 +22,7 @@ interface UseAnimalMobilityOptions {
   enabled: boolean;
   taskActive: boolean;
   dragging: boolean;
+  paused?: boolean;
 }
 
 interface AnimalMobilityOutput {
@@ -65,6 +67,7 @@ export function useAnimalMobility({
   enabled,
   taskActive,
   dragging,
+  paused = false,
 }: UseAnimalMobilityOptions): AnimalMobilityOutput {
   const [output, setOutput] = useState<{
     gait: AnimalGait | null;
@@ -74,12 +77,12 @@ export function useAnimalMobility({
   const stateRef = useRef<AnimalMobilityState | null>(null);
   const workAreaRef = useRef<Rect | null>(null);
   const windowSizeRef = useRef<{ width: number; height: number }>({ width: 430, height: 480 });
-  const optionsRef = useRef({ enabled, taskActive, dragging });
+  const optionsRef = useRef({ enabled, taskActive, dragging, paused });
   const dragWasActiveRef = useRef(false);
   const outputRef = useRef(output);
   outputRef.current = output;
 
-  optionsRef.current = { enabled, taskActive, dragging };
+  optionsRef.current = { enabled, taskActive, dragging, paused };
 
   const publish = useCallback((gait: AnimalGait | null, facing: AnimalFacing, phase: AnimalMobilityPhase | null) => {
     const current = outputRef.current;
@@ -176,14 +179,19 @@ export function useAnimalMobility({
       const deltaMs = Math.min(250, Math.max(0, now - lastTickAt));
       lastTickAt = now;
       const current = optionsRef.current;
-      const frame = updateAnimalMobility(state, {
+      const frame = advanceUnlessPaused(current.paused, current.dragging, () => updateAnimalMobility(state, {
         taskActive: current.taskActive && !current.dragging,
         dragging: current.dragging,
         deltaMs,
         nowMs: now,
         workArea,
         windowSize: windowSizeRef.current,
-      });
+      }));
+      if (!frame) {
+        publish(null, outputRef.current.facing, state.phase);
+        if (!cancelled) timer = setTimeout(() => void tick(), FRAME_MS);
+        return; // no simulation advance and no move_widget_to while input/menu/drag is active
+      }
       stateRef.current = frame.state;
       publish(frame.gait, frame.facing, frame.state.phase);
       if (frame.gait && (frame.position.x !== state.current.x || frame.position.y !== state.current.y)) {

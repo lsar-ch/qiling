@@ -187,3 +187,19 @@ select {
 .scroll-thin::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* ── 卡片标题：品牌色短竖条装饰，统一各页面的区块标题质感 ── */
+.card-title {
+  position: relative;
+  padding-left: 11px;
+}
+.card-title::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.32em;
+  bottom: 0.32em;
+  width: 3px;
+  border-radius: 2px;
+  background: rgb(var(--brand-500) / 0.9);
+}

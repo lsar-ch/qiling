@@ -14,6 +14,7 @@
     "core:window:allow-set-focus",
     "core:window:allow-show",
     "core:window:allow-start-dragging",
-    "allow-widget-runtime"
+    "allow-widget-runtime",
+    "allow-composer-owner"
   ]
 }

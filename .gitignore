@@ -47,6 +47,7 @@ config/agents.local.yaml
 # 本地研究资料（不入库）
 .firecrawl/
 .research/
+/work/
 
 # Node / 前端
 node_modules/
@@ -68,6 +69,7 @@ data/settings.local.json
 *.bak-*
 *.backup
 .backup-*/
+/data/backups/
 data/tmp_seethrough/
 vrm-spike-lows-power.png
 
@@ -95,6 +97,8 @@ data/persona-assets/vrm_demo/
 data/persona-assets/persona_3/
 data/persona-assets/qianwen_t4/
 data/persona-assets/realistic_proto/
+data/persona-assets/pet_cat_eye_lab/
+data/persona-assets/qiling_cat_v1/
 
 # OpenQodex 审查产物（本地报告，不入库）
 /.openqodex/

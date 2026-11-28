@@ -1,0 +1,117 @@
+html, body, #root { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+.interaction-panel { box-sizing: border-box; width: 100%; height: 100%; padding: 0; overflow: hidden; color: #252b39; background: transparent; border: none; font: 13px system-ui, sans-serif; }
+.interaction-panel button { cursor: pointer; border: 1px solid #ddd5c6; border-radius: 6px; background: #fff; color: inherit; padding: 6px 10px; }
+.interaction-panel button:disabled { opacity: .5; cursor: default; }
+.interaction-panel form { display: flex; gap: 6px; align-items: center; }
+
+/* 输入态：无浅米色外框，只保留紧凑浅蓝输入条 + 发送按钮 */
+.interaction-panel[data-mode="input"] { display: flex; align-items: stretch; padding: 8px 10px; }
+.interaction-panel[data-mode="input"] form { flex: 1; }
+.interaction-panel[data-mode="input"] form input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border: 1.5px solid #7eb8e8; border-radius: 10px; background: rgba(255, 255, 255, 0.96); box-shadow: 0 2px 8px rgba(40, 90, 140, 0.14); color: inherit; }
+.interaction-panel[data-mode="input"] form input:focus { outline: none; border-color: #4f9fd6; box-shadow: 0 0 0 3px rgba(90, 166, 224, 0.22), 0 2px 8px rgba(40, 90, 140, 0.14); }
+.interaction-panel[data-mode="input"] form button { flex-shrink: 0; height: 36px; padding: 0 14px; border: 1.5px solid #7eb8e8; border-radius: 10px; background: rgba(255, 255, 255, 0.96); box-shadow: 0 2px 8px rgba(40, 90, 140, 0.14); }
+.interaction-panel[data-mode="input"] small { display: none; }
+
+/* ── 右键菜单（品牌化）：宽 260 固定，高度由前端测量内容后上报，Rust clamp 到 300–420 ──
+   舒展排布，不再硬塞固定高度；底色与描边色仅在本段之后出现。 */
+.interaction-panel[data-mode="menu"] {
+  padding: 12px 14px 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: #fffdf8;
+  border: 1px solid #d8d1c3;
+  border-radius: 14px;
+  box-shadow: 0 18px 44px rgba(70, 48, 26, .18), 0 4px 12px rgba(70, 48, 26, .08);
+}
+.interaction-panel[data-mode="menu"] small {
+  display: block; margin-top: auto; padding-top: 6px;
+  color: #96705a; font-size: 10px; text-align: center; letter-spacing: .02em;
+}
+
+.interaction-menu { display: flex; flex-direction: column; gap: 3px; min-height: 0; }
+
+/* 身份头 */
+.menu-identity {
+  display: flex; align-items: center; gap: 10px;
+  padding: 2px 4px 11px; margin-bottom: 6px;
+  border-bottom: 1px solid #efe7d9;
+}
+.menu-identity .mi-badge {
+  width: 32px; height: 32px; flex: none; border-radius: 10px;
+  object-fit: cover; background: #16305c;
+  box-shadow: 0 1px 3px rgba(22, 48, 92, .25);
+}
+.mi-name { font-size: 13px; font-weight: 700; color: #26221c; line-height: 1.2; }
+.mi-state { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: #8c8376; margin-top: 3px; }
+.mi-dot { width: 6px; height: 6px; border-radius: 50%; background: #1f8a5b; box-shadow: 0 0 0 3px #e6f3ec; }
+.mi-dot.off { background: #b4ab9d; box-shadow: 0 0 0 3px #f0ece5; }
+
+/* 分组标签 */
+.menu-group {
+  font-size: 9.5px; font-weight: 700; letter-spacing: .12em;
+  color: #b4ab9d; padding: 8px 5px 4px;
+}
+
+/* 菜单操作项：图标 + 文字 + 快捷键提示 */
+.interaction-menu button.ctx-action {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 10px 9px; text-align: left; font-size: 13px; font-weight: 500;
+  background: transparent; border: 1px solid transparent; border-radius: 9px;
+  color: #26221c; transition: background .15s ease, color .15s ease, transform .15s ease;
+}
+.interaction-menu button.ctx-action:hover,
+.interaction-menu button.ctx-action:focus-visible {
+  background: #fbf2ea; border-color: #f0e1d3; outline: none; transform: translateX(2px);
+}
+.interaction-menu button.ctx-action svg { width: 16px; height: 16px; color: #8c8376; flex: none; }
+.interaction-menu button.ctx-action:hover svg { color: #b2582f; }
+.ctx-action.primary { color: #94451f; font-weight: 600; }
+.ctx-action.primary svg { color: #b2582f; }
+.ctx-kbd {
+  margin-left: auto; font: 9.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #b4ab9d; background: #fff; border: 1px solid #e8e1d5; border-radius: 4px; padding: 1px 5px;
+}
+
+/* 开关项：状态来自控制器 view，本地不改状态 */
+.ctx-row { display: flex; align-items: center; gap: 10px; padding: 9px; border-radius: 9px; }
+.ctx-row:hover { background: #fbf2ea; }
+.ctx-row > svg { width: 16px; height: 16px; color: #8c8376; flex: none; }
+.ctx-row .lbl { font-size: 13px; color: #26221c; }
+.ctx-toggle {
+  margin-left: auto; width: 33px; height: 19px; flex: none; border-radius: 19px;
+  background: #d9d2c6; border: none; padding: 0; position: relative; cursor: pointer;
+  transition: background .2s ease;
+}
+.ctx-toggle::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 13px; height: 13px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2);
+  transition: transform .2s ease;
+}
+.ctx-toggle.on { background: #b2582f; }
+.ctx-toggle.on::after { transform: translateX(14px); }
+
+/* 角色大小滑块：值来自控制器 view.scale */
+.ctx-range-block { padding: 8px 9px 6px; }
+.ctx-range-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.ctx-range-top .lbl { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #26221c; }
+.ctx-range-top .lbl svg { width: 16px; height: 16px; color: #8c8376; }
+.ctx-pct {
+  font: 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600;
+  color: #94451f; background: #f7e9de; border-radius: 5px; padding: 2px 7px;
+}
+.interaction-menu input[type="range"] {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 5px; margin: 0;
+  border-radius: 5px; outline: none; cursor: pointer;
+  background: linear-gradient(to right, #b2582f var(--fill, 17%), #e8e1d5 var(--fill, 17%));
+}
+.interaction-menu input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+  background: #fff; border: 2px solid #b2582f; box-shadow: 0 1px 3px rgba(90,55,25,.3); cursor: grab;
+}
+
+.ctx-sep { height: 1px; background: #efe7d9; margin: 7px 4px; }
+.ctx-action.quiet { color: #8c8376; font-weight: 400; }
+.ctx-action.quiet svg { color: #b4ab9d; }
+.ctx-action.quiet:hover { color: #c0392b; }
+.ctx-action.quiet:hover svg { color: #c0392b; }

@@ -22,6 +22,11 @@ export const resources = {
         settings: "设置",
         about: "关于",
       },
+      navgroup: {
+        work: "工作区",
+        knowledge: "角色与知识",
+        system: "系统",
+      },
       service: {
         running: "本地服务运行中",
         stopped: "本地服务已退出",
@@ -47,6 +52,11 @@ export const resources = {
         extensions: "Extensions",
         settings: "Settings",
         about: "About",
+      },
+      navgroup: {
+        work: "Workspace",
+        knowledge: "Character & Knowledge",
+        system: "System",
       },
       service: {
         running: "Local service running",

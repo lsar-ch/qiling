@@ -8,6 +8,10 @@ identifier = "allow-widget-runtime"
 description = "Allow the launcher and widget to use the desktop runtime commands."
 commands.allow = [
   "cancel_widget_drag",
+  "backup_data",
+  "check_port_status",
+  "restart_ai_service",
+  "export_diagnostics",
   "ensure_service",
   "finish_widget_drag",
   "get_widget_preferences",
@@ -25,5 +29,5 @@ commands.allow = [
   "set_widget_scale",
   "set_widget_visible_edges",
   "start_widget_drag",
-  "system_idle_seconds"
+  "system_idle_seconds",
 ]

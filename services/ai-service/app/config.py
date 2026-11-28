@@ -532,13 +532,21 @@ def load_settings() -> Settings:
     )
     settings.interruption_enabled = _as_bool(
         os.environ.get(
-            "VOICE_INTERRUPTION", _nested(voice_cfg, ("interruption", "enabled"), True)
+            "VOICE_INTERRUPTION",
+            overrides.get(
+                "voice_interruption_enabled",
+                _nested(voice_cfg, ("interruption", "enabled"), True),
+            ),
         ),
         True,
     )
     settings.auto_barge_in = _as_bool(
         os.environ.get(
-            "VOICE_AUTO_BARGE_IN", _nested(voice_cfg, ("interruption", "auto_barge_in"), False)
+            "VOICE_AUTO_BARGE_IN",
+            overrides.get(
+                "voice_auto_barge_in",
+                _nested(voice_cfg, ("interruption", "auto_barge_in"), False),
+            ),
         ),
         False,
     )

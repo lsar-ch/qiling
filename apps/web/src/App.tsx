@@ -49,6 +49,7 @@ import {
   fetchPersonas,
   type AppSettings,
   type PersonaCard,
+  type DiagnosticItem,
   type MemoryVaultStatus,
   type HealthResponse,
   type SessionResponse,
@@ -63,6 +64,7 @@ import MotionLabPage from "./MotionLabPage";
 import ModelProfilesSection from "./ModelProfilesSection";
 import ProjectNodesPage from "./ProjectNodesPage";
 import RemindersPage from "./RemindersPage";
+import { SystemMaintenanceCard } from "./components/SystemMaintenanceCard";
 import HomePage from "./HomePage";
 import {
   Home,
@@ -194,12 +196,11 @@ const NAV: NavItem[] = [
   { key: "about", icon: Info },
 ];
 
-const NAV_GROUPS: { items: PageKey[] }[] = [
+const NAV_GROUPS: { label?: string; items: PageKey[] }[] = [
   { items: ["home"] },
-  { items: ["chat", "project", "reminders"] },
-  { items: ["character", "memory", "kb"] },
-  { items: ["agents", "extensions"] },
-  { items: ["settings", "about"] },
+  { label: "navgroup.work", items: ["chat", "project", "reminders"] },
+  { label: "navgroup.knowledge", items: ["character", "memory", "kb"] },
+  { label: "navgroup.system", items: ["agents", "extensions", "settings", "about"] },
 ];
 
 /** 不在主导航显示的开发者页面，仅通过 `#/motion-lab` 直达。 */
@@ -410,7 +411,7 @@ function KnowledgeBasePage() {
       <div className="rounded-lg border border-line bg-surface shadow-card">
         <div className="px-5 py-4">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold text-ink">Obsidian 知识库</h3>
+            <h3 className="card-title text-sm font-semibold text-ink">Obsidian 知识库</h3>
             <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${linked ? "bg-ok-50 text-ok" : "bg-warn-50 text-warn"}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${linked ? "bg-ok" : "bg-warn"}`} />
               {linked ? "已启用" : "未启用"}
@@ -508,7 +509,7 @@ function KnowledgeBasePage() {
       {/* Search bar */}
       <div className="rounded-lg border border-line bg-surface shadow-card">
         <div className="px-5 py-4">
-          <h3 className="text-sm font-semibold text-ink mb-3">全文检索</h3>
+          <h3 className="card-title text-sm font-semibold text-ink mb-3">全文检索</h3>
           <div className="flex items-center gap-2.5">
             <input
               className="flex-1 min-w-0 border border-line rounded-lg px-3 py-2 text-sm text-ink focus:outline-none focus:border-brand focus:ring-1 focus:ring-brand/20"
@@ -550,7 +551,7 @@ function KnowledgeBasePage() {
         <div className="rounded-lg border border-line bg-surface shadow-card">
           <div className="px-5 py-4">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-sm font-semibold text-ink">搜索结果</h3>
+              <h3 className="card-title text-sm font-semibold text-ink">搜索结果</h3>
               {results.available && (
                 <span className="text-xs text-muted">「{searchedQuery}」· {results.items.length} 条匹配</span>
               )}
@@ -731,7 +732,7 @@ function MemoryPage() {
         {/* Memory list */}
         <section className="rounded-lg border border-line bg-surface shadow-card p-4 min-w-0">
           <div className="flex items-center justify-between gap-2.5 mb-1.5">
-            <h3 className="text-sm font-semibold text-ink">记忆概览</h3>
+            <h3 className="card-title text-sm font-semibold text-ink">记忆概览</h3>
             <button className="text-brand text-xs hover:underline" onClick={() => void reload()}>刷新</button>
           </div>
           <p className="text-[11px] text-muted leading-relaxed mb-2.5">L1 事件留痕自动归档；此处管理 L2 场景事实、L3 画像与角色档案。</p>
@@ -777,9 +778,9 @@ function MemoryPage() {
 
         {/* Editor */}
         <section className="rounded-lg border border-line bg-surface shadow-card p-4 min-w-0">
-          <div className="flex items-center justify-between gap-2.5 mb-3">
-            <h3 className="text-sm font-semibold text-ink min-w-0 break-anywhere">{selected ? `${selected.layer}/${selected.key}` : "未选择记忆"}</h3>
-            <div className="flex items-center gap-2 shrink-0 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
+            <h3 className="card-title text-sm font-semibold text-ink min-w-0 break-anywhere">{selected ? `${selected.layer}/${selected.key}` : "未选择记忆"}</h3>
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <input className="w-24 border border-line rounded-lg px-2 py-1 text-xs focus:outline-none focus:border-brand" value={entry.section} onChange={(event) => setEntry((current) => ({ ...current, section: event.target.value }))} placeholder="小节名称" aria-label="小节名称" />
               <input className="w-36 border border-line rounded-lg px-2 py-1 text-xs focus:outline-none focus:border-brand" value={entry.text} onChange={(event) => setEntry((current) => ({ ...current, text: event.target.value }))} placeholder="记忆内容" aria-label="记忆内容" />
               <button className="text-brand text-xs hover:underline whitespace-nowrap" onClick={() => void addEntry()}>新增条目</button>
@@ -827,7 +828,7 @@ function MemoryPage() {
       {/* Bottom tools grid */}
       <section className="rounded-lg border border-line bg-surface shadow-card p-4 grid grid-cols-1 md:grid-cols-3 gap-3.5">
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-ink mb-2.5">记忆检索</h3>
+          <h3 className="card-title text-sm font-semibold text-ink mb-2.5">记忆检索</h3>
           <div className="flex gap-2 items-center">
             <input className="flex-1 min-w-0 border border-line rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-brand focus:ring-1 focus:ring-brand/20" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="输入关键词" />
             <button className="h-[38px] px-3.5 rounded-lg bg-brand text-onbrand text-sm font-medium hover:bg-brand-600 transition-colors" onClick={() => void runSearch()}>搜索</button>
@@ -850,13 +851,13 @@ function MemoryPage() {
         </div>
 
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-ink mb-2.5">注入内容</h3>
+          <h3 className="card-title text-sm font-semibold text-ink mb-2.5">注入内容</h3>
           <pre className="max-h-[210px] overflow-auto border border-line rounded-lg p-3 text-xs font-mono leading-relaxed bg-surface-tertiary whitespace-pre-wrap break-words">{compiled?.text || "无可注入内容"}</pre>
         </div>
 
         <div className="min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-            <h3 className="text-sm font-semibold text-ink">Obsidian 只读检索</h3>
+            <h3 className="card-title text-sm font-semibold text-ink">Obsidian 只读检索</h3>
             {obsidianChip && (
               <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${obsidianChip.cls}`}>
                 <span className={`w-1.5 h-1.5 rounded-full ${obsidianChip.dot}`} />
@@ -1393,7 +1394,7 @@ function MyAgentsPage() {
       {/* Task routing card */}
       <section className="rounded-lg border border-line bg-surface shadow-card p-4">
         <div className="flex items-center justify-between gap-2.5 mb-3">
-          <h3 className="text-sm font-semibold text-ink">任务路由</h3>
+          <h3 className="card-title text-sm font-semibold text-ink">任务路由</h3>
           <button className="text-brand text-xs hover:underline" onClick={() => void reload()}>刷新</button>
         </div>
         <div className="flex gap-2 items-center">
@@ -1410,7 +1411,7 @@ function MyAgentsPage() {
       {/* Executor status card */}
       <section className="rounded-lg border border-line bg-surface shadow-card p-4 min-w-0">
         <div className="flex items-center justify-between gap-2.5 mb-3">
-          <h3 className="text-sm font-semibold text-ink">执行器状态</h3>
+          <h3 className="card-title text-sm font-semibold text-ink">执行器状态</h3>
           <button className="text-brand text-xs hover:underline" onClick={() => void loadAgents()} disabled={agentLoading}>
             {agentLoading ? "刷新中" : "刷新"}
           </button>
@@ -1697,7 +1698,7 @@ function MyAgentsPage() {
       {/* Recent tasks card */}
       <section className="rounded-lg border border-line bg-surface shadow-card p-4">
         <div className="flex items-center justify-between gap-2.5 mb-3">
-          <h3 className="text-sm font-semibold text-ink">最近任务</h3>
+          <h3 className="card-title text-sm font-semibold text-ink">最近任务</h3>
           <span className="rounded-full px-2 py-0.5 bg-line-subtle text-[11px] text-muted">本地任务台</span>
         </div>
         {taskNotice && <div className="rounded-lg border border-ok/30 bg-ok-50 px-3 py-2.5 text-xs text-ok mb-2">{taskNotice}</div>}
@@ -2008,6 +2009,8 @@ function SettingsPage() {
       voice_auto_speak: settings.voice.auto_speak,
       activation_enabled: settings.voice.activation_enabled,
       activation_default_state: settings.voice.activation_default_state,
+      voice_interruption_enabled: settings.voice.interruption_enabled,
+      voice_auto_barge_in: settings.voice.auto_barge_in,
     };
     void save(body, "已保存。");
   };
@@ -2034,11 +2037,13 @@ function SettingsPage() {
 
       <ModelProfilesSection onChanged={loadSettings} />
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-3.5 items-start">
+        {/* 左列：权限 / 性能 / 外观 紧凑排列 */}
+        <div className="flex flex-col gap-3.5 lg:col-span-2">
         {/* 权限 */}
         <section className={cardCls}>
           <div className="flex items-center justify-between gap-2.5">
-            <h3 className="text-sm font-semibold text-ink">权限</h3>
+            <h3 className="card-title text-sm font-semibold text-ink">权限</h3>
             <span className="rounded-full px-2 py-0.5 bg-line-subtle text-[11px] text-muted">任务授权</span>
           </div>
           <label className="flex flex-col gap-1.5 text-xs text-muted">权限级别
@@ -2051,44 +2056,10 @@ function SettingsPage() {
           </label>
         </section>
 
-        {/* 语音能力总开关（全局） */}
-        <section className={cardCls}>
-          <div className="flex items-center justify-between gap-2.5">
-            <h3 className="text-sm font-semibold text-ink">语音能力</h3>
-            <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${voiceCfg ? "bg-ok-50 text-ok" : "bg-warn-50 text-warn"}`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${voiceCfg ? "bg-ok" : "bg-warn"}`} />
-              {voiceCfg ? "语音已配置" : "未配置语音"}
-            </span>
-          </div>
-          <label className="flex flex-row items-center justify-between gap-3">
-            <span className="text-xs text-muted">启用语音（总开关）</span>
-            <input type="checkbox" className="w-4 h-4 accent-brand" checked={settings.voice.enabled} disabled={liteMode} onChange={(e) => setSettings({ ...settings, voice: { ...settings.voice, enabled: e.target.checked } })} />
-          </label>
-          <label className="flex flex-row items-center justify-between gap-3">
-            <span className="text-xs text-muted">自动播报回复</span>
-            <input type="checkbox" className="w-4 h-4 accent-brand" checked={settings.voice.auto_speak} disabled={liteMode || !settings.voice.enabled} onChange={(e) => setSettings({ ...settings, voice: { ...settings.voice, auto_speak: e.target.checked } })} />
-          </label>
-          <small className="text-[11px] text-muted -mt-1">关闭后语音输入仍可用，回复不自动朗读（任务待确认提醒的语音播报一并关闭）；消息下方播报按钮仍可手动播报。</small>
-          <label className="flex flex-row items-center justify-between gap-3">
-            <span className="text-xs text-muted">启用语音激活（唤醒与静默）</span>
-            <input type="checkbox" className="w-4 h-4 accent-brand" checked={settings.voice.activation_enabled} disabled={liteMode || !settings.voice.enabled} onChange={(e) => setSettings({ ...settings, voice: { ...settings.voice, activation_enabled: e.target.checked } })} />
-          </label>
-          <label className="flex flex-col gap-1.5 text-xs text-muted">默认状态
-            <select className={inputCls} value={settings.voice.activation_default_state} disabled={liteMode || !settings.voice.enabled || !settings.voice.activation_enabled} onChange={(e) => setSettings({ ...settings, voice: { ...settings.voice, activation_default_state: e.target.value } })}>
-              <option value="listening">常开监听</option>
-              <option value="sleeping">静默等待唤醒</option>
-            </select>
-            <small className="text-[11px] text-muted">全局默认状态；各角色卡的唤醒词、静默指令与语音特征在「角色卡」页绑定。</small>
-          </label>
-          {liteMode && (
-            <div className="rounded-lg bg-warn-50 text-warn px-3 py-2.5 text-xs leading-relaxed">当前为轻量模式，语音已关闭；切回「均衡/高质量」后可重新开启。</div>
-          )}
-        </section>
-
         {/* 性能模式 */}
         <section className={cardCls}>
           <div className="flex items-center justify-between gap-2.5">
-            <h3 className="text-sm font-semibold text-ink">性能模式</h3>
+            <h3 className="card-title text-sm font-semibold text-ink">性能模式</h3>
             <span className="rounded-full px-2 py-0.5 bg-line-subtle text-[11px] text-muted">运行策略</span>
           </div>
           <label className="flex flex-col gap-1.5 text-xs text-muted">模式
@@ -2104,7 +2075,7 @@ function SettingsPage() {
         {/* 外观 */}
         <section className={cardCls}>
           <div className="flex items-center justify-between gap-2.5">
-            <h3 className="text-sm font-semibold text-ink">外观</h3>
+            <h3 className="card-title text-sm font-semibold text-ink">外观</h3>
             <span className="rounded-full px-2 py-0.5 bg-line-subtle text-[11px] text-muted">界面</span>
           </div>
           <label className="flex flex-col gap-1.5 text-xs text-muted">界面主题
@@ -2116,29 +2087,93 @@ function SettingsPage() {
             <small className="text-[11px] text-muted">「跟随系统」会随 macOS / Windows 的浅色·深色外观自动切换。</small>
           </label>
         </section>
+        </div>
 
-        {/* 系统维护 */}
-        <section className={cardCls}>
+        {/* 语音能力（全局）：基础 / 对话交互 / 全双工预留 */}
+        <section className={`${cardCls} lg:col-span-3`}>
           <div className="flex items-center justify-between gap-2.5">
-            <h3 className="text-sm font-semibold text-ink">系统维护</h3>
-            <span className="rounded-full px-2 py-0.5 bg-line-subtle text-[11px] text-muted">后续填充</span>
+            <h3 className="card-title text-sm font-semibold text-ink">语音能力</h3>
+            <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${voiceCfg ? "bg-ok-50 text-ok" : "bg-warn-50 text-warn"}`}>
+              <span className={`w-1.5 h-1.5 rounded-full ${voiceCfg ? "bg-ok" : "bg-warn"}`} />
+              {voiceCfg ? "语音已配置" : "未配置语音"}
+            </span>
           </div>
-          <div className="text-xs text-muted py-3 text-center leading-relaxed">本地数据备份、运行日志清理、更新检查等维护项将在后续版本补充。</div>
-          {isTauri() && (
-            <div className="mt-3 flex justify-end">
-              <button
-                type="button"
-                className="px-3 py-1.5 text-xs rounded-lg border border-bad/40 text-bad hover:bg-bad-50 transition-colors cursor-pointer"
-                onClick={() => {
-                  invoke("quit_app").catch(() => {});
-                }}
-              >
-                退出栖灵
-              </button>
+
+          {/* 基础 */}
+          <div>
+            <div className="text-[11px] font-semibold text-muted tracking-wide mb-2">基础</div>
+            <div className="flex flex-col gap-2.5">
+              <label className="flex flex-row items-center justify-between gap-3">
+                <span className="text-xs text-muted">启用语音（总开关）</span>
+                <input type="checkbox" className="w-4 h-4 accent-brand" checked={settings.voice.enabled} disabled={liteMode} onChange={(e) => setSettings({ ...settings, voice: { ...settings.voice, enabled: e.target.checked } })} />
+              </label>
+              <label className="flex flex-row items-center justify-between gap-3">
+                <span className="text-xs text-muted">自动播报回复</span>
+                <input type="checkbox" className="w-4 h-4 accent-brand" checked={settings.voice.auto_speak} disabled={liteMode || !settings.voice.enabled} onChange={(e) => setSettings({ ...settings, voice: { ...settings.voice, auto_speak: e.target.checked } })} />
+              </label>
+              <small className="text-[11px] text-muted -mt-1">关闭后语音输入仍可用，回复不自动朗读（任务待确认提醒的语音播报一并关闭）；消息下方播报按钮仍可手动播报。</small>
+              <label className="flex flex-row items-center justify-between gap-3">
+                <span className="text-xs text-muted">启用语音激活（唤醒与静默）</span>
+                <input type="checkbox" className="w-4 h-4 accent-brand" checked={settings.voice.activation_enabled} disabled={liteMode || !settings.voice.enabled} onChange={(e) => setSettings({ ...settings, voice: { ...settings.voice, activation_enabled: e.target.checked } })} />
+              </label>
+              <label className="flex flex-col gap-1.5 text-xs text-muted">默认状态
+                <select className={inputCls} value={settings.voice.activation_default_state} disabled={liteMode || !settings.voice.enabled || !settings.voice.activation_enabled} onChange={(e) => setSettings({ ...settings, voice: { ...settings.voice, activation_default_state: e.target.value } })}>
+                  <option value="listening">常开监听</option>
+                  <option value="sleeping">静默等待唤醒</option>
+                </select>
+                <small className="text-[11px] text-muted">全局默认状态；各角色卡的唤醒词、静默指令与语音特征在「角色卡」页绑定。</small>
+              </label>
             </div>
+          </div>
+
+          {/* 对话交互 */}
+          <div>
+            <div className="text-[11px] font-semibold text-muted tracking-wide mb-2">对话交互</div>
+            <div className="flex flex-col gap-2.5">
+              <label className="flex flex-row items-center justify-between gap-3">
+                <span className="text-xs text-muted">允许语音打断（播报中开口即打断）</span>
+                <input type="checkbox" className="w-4 h-4 accent-brand" checked={settings.voice.interruption_enabled} disabled={liteMode || !settings.voice.enabled} onChange={(e) => setSettings({ ...settings, voice: { ...settings.voice, interruption_enabled: e.target.checked } })} />
+              </label>
+              <label className="flex flex-row items-center justify-between gap-3">
+                <span className="text-xs text-muted">自动插话（AI 在对话间隙主动接话）</span>
+                <input type="checkbox" className="w-4 h-4 accent-brand" checked={settings.voice.auto_barge_in} disabled={liteMode || !settings.voice.enabled} onChange={(e) => setSettings({ ...settings, voice: { ...settings.voice, auto_barge_in: e.target.checked } })} />
+              </label>
+              <small className="text-[11px] text-muted -mt-1">两项为全双工语音的基础能力；完整全双工对话模式见下方预留。</small>
+            </div>
+          </div>
+
+          {/* 全双工语音（预留） */}
+          <div>
+            <div className="flex items-center gap-2 mb-2">
+              <div className="text-[11px] font-semibold text-muted tracking-wide">全双工语音</div>
+              <span className="rounded-full px-2 py-0.5 bg-line-subtle text-[10px] text-muted">敬请期待</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {[
+                { name: "全双工对话模式", desc: "边听边说，像真人一样自然交谈" },
+                { name: "打断灵敏度", desc: "调节开口打断的触发阈值" },
+                { name: "回声消除（AEC）", desc: "防止 AI 听到自己的声音" },
+                { name: "静默判定阈值", desc: "判断「说完了」的停顿时长" },
+              ].map((m) => (
+                <div key={m.name} className="rounded-lg border border-dashed border-line px-3 py-2.5">
+                  <div className="text-xs font-medium text-ink">{m.name}</div>
+                  <div className="text-[11px] text-muted mt-0.5 leading-relaxed">{m.desc}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {liteMode && (
+            <div className="rounded-lg bg-warn-50 text-warn px-3 py-2.5 text-xs leading-relaxed">当前为轻量模式，语音已关闭；切回「均衡/高质量」后可重新开启。</div>
           )}
         </section>
+
       </div>
+
+        {/* 系统维护：独立全宽 */}
+        <section className={cardCls}>
+          <SystemMaintenanceCard />
+        </section>
     </div>
   );
 }
@@ -2741,6 +2776,11 @@ export default function App() {
         <nav className="flex flex-col gap-4">
           {NAV_GROUPS.map((group, gi) => (
             <div key={gi} className="flex flex-col gap-0.5">
+              {group.label && (
+                <div className="px-2.5 pb-1 text-[9px] font-bold tracking-[0.16em] text-muted/55 uppercase select-none">
+                  {t(group.label)}
+                </div>
+              )}
               {group.items.map((key) => {
                 const item = NAV.find((n) => n.key === key)!;
                 const Icon = item.icon;
@@ -2839,7 +2879,7 @@ export default function App() {
         {page !== "home" && (
         <header className="flex flex-col md:flex-row md:items-start md:justify-between gap-3 pb-6 mb-7">
           <div className="max-w-2xl">
-            <h1 className="text-[26px] font-bold text-ink mb-2 tracking-tightish">
+            <h1 className="text-[25px] md:text-[27px] font-serif font-bold text-ink mb-2 tracking-tightish">
               {page === "motion-lab" ? "动作实验室" : t(`nav.${page}`)}
             </h1>
             <p className="text-[13px] text-muted leading-relaxed">
@@ -2895,7 +2935,7 @@ export default function App() {
         {serviceOk && !serviceLost && !showWizard && diagErrors.length > 0 && (
           <div className="mb-4 space-y-2">
             {diagErrors.map((d) => (
-              <div key={d.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-bad/30 bg-bad-50 text-bad px-4 py-3 text-sm">
+              <div key={d.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-bad/30 border-l-[3px] border-l-bad/60 bg-bad-50/70 text-bad px-4 py-2.5 text-sm">
                 <span className="font-medium">{d.label}不可用</span>
                 <span className="text-xs">{d.detail}</span>
                 {d.fix_hint && <span className="text-xs opacity-80">{d.fix_hint}</span>}
@@ -2916,7 +2956,7 @@ export default function App() {
             {diagWarnings
               .filter((d) => !dismissedDiag[d.name])
               .map((d) => (
-                <div key={d.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-warn-50 text-warn px-4 py-2.5 text-xs">
+                <div key={d.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-warn/25 border-l-[3px] border-l-warn/50 bg-warn-50/70 text-warn px-4 py-2.5 text-xs">
                   <span className="font-medium">{d.label}</span>
                   <span>{d.detail}</span>
                   {d.fix_action && (

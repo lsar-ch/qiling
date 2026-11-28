@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-composer-client"
+description = "Interaction window may handshake and submit deduplicated UI requests only."
+commands.allow = ["composer_ready", "composer_request", "composer_menu_height"]
+
+[[permission]]
+identifier = "allow-composer-owner"
+description = "Widget owns interaction state and business acknowledgements."
+commands.allow = ["composer_publish", "composer_ack", "composer_claim"]

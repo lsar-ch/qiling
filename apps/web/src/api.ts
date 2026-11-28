@@ -66,7 +66,7 @@ export interface DiagnosticItem {
   detail: string;
   fix_hint: string | null;
   fix_action: string | null;
-}
+  error_code: string | null;}
 
 export interface SessionResponse {
   session_id: string;

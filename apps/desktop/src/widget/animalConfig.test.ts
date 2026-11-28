@@ -6,8 +6,6 @@ import petManifest from "../../../../data/persona-assets/pet_cat_walk_test/manif
 import { resolveAnimalClip } from "./animalMotion";
 import { bridgeClipFor } from "./animalTransition";
 
-// 用 Vite 原生 JSON 导入，不再依赖 node:fs / __dirname（桌面端 tsconfig 不含 Node 类型）。
-// 仅校验冻结进 v0.2 的 pet_cat_walk_test；cat_clean_v1 等实验版本已归档到 assets/personas/bluecat/，不随版本库提交。
 const CONFIGS = {
   pet_cat_walk_test: { motion: petMotion, manifest: petManifest },
 };
@@ -33,26 +31,31 @@ describe.each(PERSONAS)("persona %s 的配置与 GLB 清单一致", (persona) =>
     }
   });
 
-  it("占位动作已全部替换为语义 clip", () => {
+  it("2026-11-27 batch_* 动作重映射：11 个 trigger 均解析到新指定 clip", () => {
     const resolved = Object.fromEntries(
       TRIGGERS.map((trigger) => [trigger, resolveAnimalClip(motion as never, trigger, clips)]),
     );
-    expect(resolved.listening).toBe("head_look");
-    expect(resolved.thinking).toBe("think_sit");
-    expect(resolved.speaking).toBe("speak_sit");
-    expect(resolved.success).toBe("jump_once");
-    expect(resolved.error).toBe("crouch_once");
-    expect(resolved.click).toBe("tap_paw_once");
-    expect(resolved.idle).toBe("sit_idle");
-    expect(resolved.executing).toBe("walk");
+    expect(resolved.idle).toBe("sit_down");
+    expect(resolved.listening).toBe("idle");
+    expect(resolved.thinking).toBe("knead");
+    expect(resolved.speaking).toBe("lick_paw");
+    expect(resolved.executing).toBe("batch_idle2");
+    expect(resolved.awaiting_approval).toBe("tap_paw_once");
+    expect(resolved.success).toBe("batch_sajiao");
+    expect(resolved.error).toBe("batch_idle1");
+    expect(resolved.click).toBe("stretch");
+    expect(resolved.project).toBe("stand_up");
+    expect(resolved.hover).toBe("hiss");
   });
 
-  it("walk / run 只被 executing / project 解析出来", () => {
+  it("batch_walk / batch_run 只被 project 解析，旧 walk/run 已弃用", () => {
     for (const trigger of TRIGGERS) {
       const clip = resolveAnimalClip(motion as never, trigger, clips);
-      if (clip === "walk" || clip === "run") {
-        expect(["executing", "project"]).toContain(trigger);
+      if (clip === "batch_walk" || clip === "batch_run") {
+        expect(trigger).toBe("project");
       }
+      expect(clip).not.toBe("walk");
+      expect(clip).not.toBe("run");
     }
   });
 
@@ -62,18 +65,20 @@ describe.each(PERSONAS)("persona %s 的配置与 GLB 清单一致", (persona) =>
     for (const clip of cycle) expect(clips).toContain(clip);
   });
 
-  it("空闲 → 行走 → 空闲 的过渡链正确插入桥接", () => {
+  it("project（站）↔ thinking（坐）过渡链正确插入桥接", () => {
+    const think = resolveAnimalClip(motion as never, "thinking", clips);
+    const walkClip = "batch_walk";
+    // 站 → 坐：需要 sit_down
+    expect(bridgeClipFor(walkClip, think, clips)).toBe("sit_down");
+    // 坐 → 站：需要 stand_up
+    expect(bridgeClipFor(think, walkClip, clips)).toBe("stand_up");
+    // 同族（坐→坐）不桥接
     const idle = resolveAnimalClip(motion as never, "idle", clips);
-    const walk = resolveAnimalClip(motion as never, "executing", clips);
-    const back = resolveAnimalClip(motion as never, "thinking", clips);
-    expect(bridgeClipFor(idle, walk, clips)).toBe("stand_up");
-    expect(bridgeClipFor(walk, back, clips)).toBe("sit_down");
-    // 坐姿内部切换不额外插过渡
-    expect(bridgeClipFor(idle, back, clips)).toBeNull();
+    expect(bridgeClipFor(think, idle, clips)).toBeNull();
   });
 
-  it("manifest 覆盖 33 条 clip 且 root_motion 全为原地", () => {
-    expect(manifest.clipCount).toBe(33);
+  it("manifest 覆盖 39 条 clip 且 root_motion 全为原地", () => {
+    expect(manifest.clipCount).toBe(39);
     const rows = manifest.clips as { root_motion: string; skeleton_id: string; source: string; license: string }[];
     for (const row of rows) {
       expect(row.root_motion).toBe("in_place");
@@ -83,7 +88,7 @@ describe.each(PERSONAS)("persona %s 的配置与 GLB 清单一致", (persona) =>
     }
   });
 
-  it("sit_idle 时长与 v5 定稿一致（4.8s / 按 v17 轨迹重建），轮播才能完整播完", () => {
+  it("sit_idle 时长与 v5 定稿一致（4.8s），轮播才能完整播完", () => {
     const rows = manifest.clips as { clip: string; duration_s: number }[];
     const sit = rows.find((row) => row.clip === "sit_idle");
     expect(sit?.duration_s).toBeCloseTo(4.8, 4);

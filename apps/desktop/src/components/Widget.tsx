@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import type { CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   apiVoiceIntent,
   connectEvents,
@@ -48,7 +48,10 @@ import {
 import { attachMouseFollow, detachMouseFollow } from "../widget/mouseFollow";
 import { attachBeatDetect, detachBeatDetect } from "../widget/beatDetect";
 import { useAnimalMobility } from "../widget/useAnimalMobility";
+import { stageFacingForInput } from "../widget/animalFacing";
 import { bubbleHeightForWindow, widgetHeightForBubble } from "../widget/widgetGeometry";
+import type { ComposerRequest } from "../widget/composerProtocol";
+import { collectHitAreas, horizontalClampOffset, legacyHitArea } from "../widget/widgetHitAreas";
 import {
   advanceDrive,
   clampWeight,
@@ -57,7 +60,29 @@ import {
   noteStateChange,
   type DriveState,
 } from "../widget/internalState";
+import {
+  DEBUG_RESET_EFFECT,
+  QILING_DEBUG_STATES,
+  REQUEST_FAILURE_EMOTION,
+  debugStateEffect,
+  isQilingDebugState,
+  quietTriggerForInput,
+  requestFailureFeedback,
+  resolveInteractionLock,
+  stageFeedbackAllowed,
+  type QilingDebugState,
+} from "../widget/widgetControl";
 
+declare global {
+  interface Window {
+    __qilingDebug?: {
+      states: readonly QilingDebugState[];
+      trigger: (state: QilingDebugState) => WidgetState;
+      reset: () => WidgetState;
+      current: () => WidgetState;
+    };
+  }
+}
 
 // Phase 4: 时间感知 - 根据时间段调整待机动作权重
 type TimePeriod = "morning" | "afternoon" | "evening" | "night";
@@ -180,8 +205,6 @@ const WIDGET_DRAG_THRESHOLD_PX = 7;
 const WIDGET_CLICK_SUPPRESS_MS = 120;
 const WIDGET_SCALE_MIN = 0.75;
 const WIDGET_SCALE_MAX = 1.15;
-const CONTEXT_MENU_WIDTH = 188;
-const CONTEXT_MENU_HEIGHT = 170;
 // 贴边隐藏后角色仍需露在屏幕内的「抓手」宽度（逻辑像素），按角色实际内容尺寸等比推算。
 const WIDGET_HIDE_HANDLE_MIN = 64;
 const WIDGET_HIDE_HANDLE_MAX = 140;
@@ -318,7 +341,15 @@ export default function Widget() {
   const [connected, setConnected] = useState(false);
   const [active, setActive] = useState(false);
   const [inputOpen, setInputOpen] = useState(false);
-  const [input, setInput] = useState("");
+  const [composerOwnerReady, setComposerOwnerReady] = useState(false);
+  const interactionEpochRef = useRef(Date.now());
+  const beginInteraction = (): void => { interactionEpochRef.current = Math.max(Date.now(), interactionEpochRef.current + 1); };
+  const composerHandlerRef = useRef<(request: ComposerRequest) => Promise<void>>(async () => {});
+  // 开发态调试入口只挂载一次，具体 handler 每帧刷新，避免闭包拿到旧 state/emotion。
+  const debugHandlersRef = useRef<{
+    trigger: (state: QilingDebugState) => WidgetState;
+    reset: () => WidgetState;
+  }>({ trigger: () => stateRef.current, reset: () => "idle" });
   const [busy, setBusy] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<VoiceEndpointStatus | null>(null);
   const voiceEnabled = voiceStatus?.enabled === true;
@@ -340,7 +371,6 @@ export default function Widget() {
     scale: 1,
   });
 
-  const inputRef = useRef<HTMLInputElement | null>(null);
   /** VrmStage 投影出的模型渲染范围（画布 CSS px 坐标），VRM 舞台贴合与内容吸附的数据源。 */
   const vrmBoxRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
@@ -413,10 +443,16 @@ export default function Widget() {
   inputOpenRef.current = inputOpen;
   glbDrivenRef.current = glbDriven;
 
+  const interactionLock = resolveInteractionLock({
+    inputOpen,
+    ctxMenuOpen: ctxMenu !== null,
+    dragging,
+  });
   const animalMobility = useAnimalMobility({
     enabled: glbDriven,
     taskActive: (busy || state === "executing") && !speaking && !inputOpen && !dragging,
     dragging,
+    paused: interactionLock.autoWanderPaused,
   });
 
   const resizeToBubble = async (): Promise<void> => {
@@ -486,17 +522,20 @@ export default function Widget() {
 
   // Step C: 统一动作播放；低优先级（idle/hover/click）不打断状态动作
   const playTrigger = useCallback((trigger: ActionTrigger): void => {
+    const inputOpen = inputOpenRef.current;
+    if (!stageFeedbackAllowed(inputOpen, trigger)) return;
+    const effectiveTrigger = quietTriggerForInput(trigger, inputOpen);
     const now = Date.now();
-    const low = trigger === "idle" || trigger === "hover" || trigger === "click";
+    const low = effectiveTrigger === "idle" || effectiveTrigger === "hover" || effectiveTrigger === "click";
     if (actionActiveRef.current) {
       if (low && !actionLowRef.current) return;
-      if (trigger === "idle") return;
+      if (effectiveTrigger === "idle") return;
     }
     // Phase 4: 传入时间段；内在驱动只调制空闲类动作（low），任务类动作权重不变
     const timePeriod = getTimePeriod();
     const selection = pickAction(
       motionFamilyRef.current,
-      trigger,
+      effectiveTrigger,
       playedActionsRef.current,
       now,
       undefined,
@@ -537,6 +576,7 @@ export default function Widget() {
    */
   const vrmOneShotFeedback = useCallback((trigger: ActionTrigger): void => {
     if (trigger !== "click" && trigger !== "hover") return;
+    if (inputOpenRef.current) return;
     if (speakingRef.current) return;
     if (trigger === "click" && stateRef.current !== "idle") return;
     oneShotSeqRef.current += 1;
@@ -546,6 +586,7 @@ export default function Widget() {
   /** GLB 动物一次性反馈动作：仅空闲、非播报时推给 3D。 */
   const animalOneShotFeedback = useCallback((trigger: ActionTrigger): void => {
     if (trigger !== "click" && trigger !== "hover") return;
+    if (inputOpenRef.current) return;
     if (speakingRef.current) return;
     if (trigger === "click" && stateRef.current !== "idle") return;
     oneShotSeqRef.current += 1;
@@ -667,7 +708,7 @@ export default function Widget() {
   };
 
   const closeComposer = (deactivate = true): void => {
-    setInput("");
+    setCtxMenu(null);
     setInputOpen(false);
     inputOpenRef.current = false;
     if (deactivate) {
@@ -692,6 +733,7 @@ export default function Widget() {
             ? err.message
             : "未知错误";
       showBrief(`打开主界面失败：${detail}`, 4000);
+      applyEmotion(REQUEST_FAILURE_EMOTION);
     }
   };
 
@@ -990,13 +1032,12 @@ export default function Widget() {
     }
   };
 
-  const submitText = async (text: string, speakReply: boolean): Promise<void> => {
+  const submitText = async (text: string, speakReply: boolean, closeInput = true): Promise<boolean> => {
     const clean = text.trim();
-    if (!clean || busyRef.current) return;
+    if (!clean || busyRef.current) return false;
+    busyRef.current = true;
     setBusy(true);
-    setInput("");
-    setInputOpen(false);
-    inputOpenRef.current = false;
+    if (closeInput) { setInputOpen(false); inputOpenRef.current = false; }
     setBubble("正在思考…");
     widgetTurnRef.current = true;
 
@@ -1017,18 +1058,19 @@ export default function Widget() {
         // 长回复直接落到对话页，用户不用再手点一次
         openMainUiAuto("chat");
       }
+      return true;
     } catch (e) {
-      showBrief(e instanceof Error ? `回复失败：${e.message}` : "回复失败");
+      // 请求失败必须同时挂 error 情绪，否则 triggerFor 只会按旧 state 播动作，
+      // 状态机里的 error → batch_idle1 永远不会被触发。
+      const feedback = requestFailureFeedback(e);
+      showBrief(feedback.bubble);
+      applyEmotion(feedback.emotion);
+      return false;
     } finally {
       widgetTurnRef.current = false;
+      busyRef.current = false;
       setBusy(false);
     }
-  };
-
-  const handleSend = (): void => {
-    const text = input.trim();
-    if (!text || busy) return;
-    void submitText(text, true);
   };
 
   const stopVoiceResources = (): void => {
@@ -1080,6 +1122,7 @@ export default function Widget() {
         alwaysRef.current = null;
         setVoiceMode("off");
         showBrief(message, 3600);
+        applyEmotion(REQUEST_FAILURE_EMOTION);
       },
     }, ctx);
     if (!listener) {
@@ -1125,6 +1168,7 @@ export default function Widget() {
       // 空识别结果不再走异常分支（服务端已改为 200 + 空文本），这里只报真正的故障。
       const message = error instanceof Error ? error.message : "语音识别失败";
       showBrief(`语音识别失败：${message}`, 5000);
+      applyEmotion(REQUEST_FAILURE_EMOTION);
       return;
     }
     if (!text) return;
@@ -1561,6 +1605,12 @@ export default function Widget() {
 
   useEffect(() => {
     const onPointerMove = (event: PointerEvent): void => {
+      // 输入框激活期间即使之前已按下指针，也不允许继续演进成拖拽。
+      if (inputOpenRef.current) {
+        dragStartRef.current = null;
+        releasePointerGesture();
+        return;
+      }
       const start = dragStartRef.current;
       if (!start || draggingRef.current || event.pointerId !== start.pointerId) return;
       if ((event.buttons & 1) !== 1) {
@@ -1644,26 +1694,7 @@ export default function Widget() {
       window.removeEventListener("contextmenu", suppressNativeContextMenu, true);
   }, []);
 
-  useEffect(() => {
-    if (!ctxMenu) return;
-    const onPointerDown = (event: PointerEvent): void => {
-      const target = event.target;
-      if (
-        target instanceof Element &&
-        (target.closest(".ctx-menu") || target.closest(".stage"))
-      ) {
-        return;
-      }
-      setCtxMenu(null);
-    };
-    const onBlur = (): void => setCtxMenu(null);
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("blur", onBlur);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("blur", onBlur);
-    };
-  }, [ctxMenu]);
+
 
   useEffect(() => {
     if (!active) return;
@@ -1675,6 +1706,7 @@ export default function Widget() {
         target?.isContentEditable === true;
       if (event.code === "Space" && !typing && !inputOpenRef.current) {
         event.preventDefault();
+        beginInteraction();
         setInputOpen(true);
         inputOpenRef.current = true;
       } else if (event.key === "Escape" && inputOpenRef.current) {
@@ -1686,27 +1718,27 @@ export default function Widget() {
     return () => window.removeEventListener("keydown", onKey);
   }, [active]);
 
-  useEffect(() => {
-    if (inputOpen) {
-      window.requestAnimationFrame(() => inputRef.current?.focus());
-    }
-  }, [inputOpen]);
 
   segmentHandlerRef.current = (segment) => void handleVoiceSegment(segment);
 
   const activateStage = (): void => {
-    if (inputOpenRef.current) {
-      closeComposer();
-      return;
-    }
+    // 根因之一：原来这里会 closeComposer()，点一下角色就把 inputOpen 清成 false，
+    // useAnimalMobility 的 paused 随即失效，角色边打字边游走。
+    if (resolveInteractionLock({
+      inputOpen: inputOpenRef.current,
+      ctxMenuOpen: ctxMenuRef.current !== null,
+      dragging: draggingRef.current,
+    }).stageClickIgnored) return;
     setActive(true);
-    void getCurrentWindow().setFocus().catch(() => {
-      /* 忽略非 Tauri 环境 */
-    });
   };
 
   const startStageDrag = (event: React.PointerEvent): void => {
     if (event.button !== 0) return;
+    if (resolveInteractionLock({
+      inputOpen: inputOpenRef.current,
+      ctxMenuOpen: ctxMenuRef.current !== null,
+      dragging: draggingRef.current,
+    }).stageDragBlocked) return;
     if (event.target instanceof Element && event.target.closest("[data-no-drag]")) return;
     if (pointerGraceTimerRef.current !== null) window.clearTimeout(pointerGraceTimerRef.current);
     pointerGestureRef.current = true;
@@ -1737,6 +1769,55 @@ export default function Widget() {
         /* 保存失败时保留当前会话的预览值 */
       });
   };
+
+  composerHandlerRef.current = async (request) => {
+    let accepted = true;
+    let clearDraft = false;
+    switch (request.action) {
+      case "submit": {
+        const text = request.text?.trim() ?? "";
+        accepted = connected && !busyRef.current && text.length > 0;
+        if (accepted) accepted = await submitText(text, true, false);
+        clearDraft = accepted;
+        if (accepted) closeComposer();
+        break;
+      }
+      case "close": closeComposer(); break;
+      case "input": beginInteraction(); setCtxMenu(null); setInputOpen(true); inputOpenRef.current = true; break;
+      case "main": closeComposer(); void openMainUiManual("chat"); break;
+      case "autoHide": toggleAutoHide(); break;
+      case "scale": if (request.value !== undefined) changeScale(request.value); else accepted = false; break;
+      case "review":
+        if (MOTION_REVIEW_ENABLED) { setMotionReview((on) => !on); setReviewClip(null); }
+        else accepted = false;
+        break;
+      case "quit": closeComposer(); void invoke("quit_app"); break;
+      default: accepted = false;
+    }
+    await invoke("composer_ack", { ack: { requestId: request.requestId, accepted, clearDraft } });
+  };
+  useEffect(() => {
+    let cancelled = false; const stops: UnlistenFn[] = [];
+    const attached = (promise: Promise<UnlistenFn>) => promise.then((stop) => { if (cancelled) stop(); else stops.push(stop); });
+    void Promise.all([
+      attached(listen<ComposerRequest>("composer-request", (event) => {
+        void invoke<ComposerRequest | null>("composer_claim", { requestId: event.payload.requestId })
+          .then((request) => { if (request && !cancelled) return composerHandlerRef.current(request); })
+          .catch((error) => console.warn("[Widget] composer request", error));
+      })),
+      attached(listen<number>("composer-hidden", (event) => { if (event.payload >= interactionEpochRef.current) closeComposer(); })),
+    ]).then(() => { if (!cancelled) setComposerOwnerReady(true); })
+      .catch((error) => console.warn("[Widget] composer owner initialization", error));
+    return () => { cancelled = true; stops.forEach((stop) => stop()); };
+  }, []);
+  useEffect(() => {
+    if (!composerOwnerReady) return;
+    void invoke("composer_publish", { view: {
+      visible: inputOpen || ctxMenu !== null, openToken: interactionEpochRef.current, mode: ctxMenu !== null ? "menu" : "input",
+      connected, busy, autoHide: preferences.autoHide, scale: preferences.scale,
+      review: motionReview, reviewEnabled: MOTION_REVIEW_ENABLED,
+    } }).catch((error) => console.warn("[Widget] composer view", error));
+  }, [composerOwnerReady, inputOpen, ctxMenu, connected, busy, preferences.autoHide, preferences.scale, motionReview]);
 
   /**
    * 把素材清单里的内容包围盒换算成窗口逻辑坐标矩形。
@@ -1791,21 +1872,29 @@ export default function Widget() {
     };
   };
 
-  /** 角色内容 + 展开中的右键菜单的并集：贴边隐藏后这块区域不穿透鼠标，保证还能抓回来。 */
-  const interactiveArea = (box: InteractiveBox | null): InteractiveBox | null => {
-    const rects: InteractiveBox[] = [];
-    if (box) rects.push(box);
-    const menu = ctxMenuRef.current?.getBoundingClientRect();
-    if (menu && menu.width > 0 && menu.height > 0) {
-      rects.push({ x: menu.left, y: menu.top, width: menu.width, height: menu.height });
-    }
-    if (rects.length === 0) return null;
-    const pad = WIDGET_INTERACTIVE_PADDING;
-    const left = Math.min(...rects.map((r) => r.x)) - pad;
-    const top = Math.min(...rects.map((r) => r.y)) - pad;
-    const right = Math.max(...rects.map((r) => r.x + r.width)) + pad;
-    const bottom = Math.max(...rects.map((r) => r.y + r.height)) + pad;
-    return { x: left, y: top, width: right - left, height: bottom - top };
+  /** Read actual visible boxes once, in the same viewport/revision as the role. */
+  const collectControlGeometry = (role: InteractiveBox | null) => {
+    const control = (el: HTMLElement | null | undefined, visible = true) => {
+      if (!el || !visible) return { rect: null, visible: false };
+      // Only horizontal clamping; retain the existing above/below and left/right layout direction.
+      if (el.classList.contains("bubble") || el.classList.contains("voice-chip")) {
+        el.style.translate = "";
+        const raw = el.getBoundingClientRect();
+        el.style.translate = `${horizontalClampOffset(raw.left, raw.width, window.innerWidth)}px 0`;
+      }
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return {
+        visible: style.display !== "none" && style.visibility !== "hidden" && style.pointerEvents !== "none",
+        rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+      };
+    };
+    return collectHitAreas(role, [
+      control(bubbleRef.current, bubbleRef.current?.dataset.visible === "1"),
+      control(composerRef.current, inputOpen),
+      control(stageRef.current?.querySelector<HTMLElement>(".voice-chip")),
+      control(ctxMenuRef.current, ctxMenu !== null),
+    ], window.innerWidth, window.innerHeight);
   };
 
   /**
@@ -1882,26 +1971,18 @@ export default function Widget() {
     }
     const pointerBox = measureContentBox();
     const suspended = inputOpen || ctxMenu !== null || pointerGestureRef.current || draggingRef.current;
-    const controls: InteractiveBox[] = [];
-    const bubbleRect = bubbleRef.current?.getBoundingClientRect();
-    if (bubbleRef.current?.dataset.visible === "1" && bubbleRect) {
-      controls.push({ x: bubbleRect.left, y: bubbleRect.top, width: bubbleRect.width, height: bubbleRect.height });
-    }
-    const voice = stage?.querySelector<HTMLElement>(".voice-chip")?.getBoundingClientRect();
-    if (voice) {
-      controls.push({ x: voice.left, y: voice.top, width: voice.width, height: voice.height });
-    }
+    const hitAreas = collectControlGeometry(pointerBox);
     // macOS + GLB 动物才启用；输入条/菜单显示时整窗可点，避免漏算动态控件。
     void invoke("set_widget_interactive_area", {
-      area: interactiveArea(pointerBox),
+      area: legacyHitArea(hitAreas.role, hitAreas.controls, WIDGET_INTERACTIVE_PADDING),
       animalAreas: {
         revision: ++geometryRevisionRef.current,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         enabled: glbDriven && pointerBox !== null,
         suspend: suspended,
-        role: pointerBox,
-        controls,
+        role: hitAreas.role,
+        controls: hitAreas.controls,
       },
     }).catch(() => {
       /* 非 Tauri 环境或后端不支持时忽略 */
@@ -1938,70 +2019,10 @@ export default function Widget() {
 
   const openContextMenu = (event: React.MouseEvent): void => {
     event.preventDefault();
-    const clampToWindow = (x: number, y: number, width: number, height: number) => ({
-      x: Math.max(4, Math.min(x, Math.max(4, window.innerWidth - width - 4))),
-      y: Math.max(4, Math.min(y, Math.max(4, window.innerHeight - height - 4))),
-    });
-    setCtxMenu(clampToWindow(event.clientX, event.clientY, CONTEXT_MENU_WIDTH, CONTEXT_MENU_HEIGHT));
-
-    const desktopWindow = getCurrentWindow();
-    void Promise.all([desktopWindow.outerPosition(), currentMonitor()])
-      .then(([position, monitor]) => {
-        if (!monitor) return;
-        const scale = monitor.scaleFactor;
-        // 菜单是窗口内的 fixed 元素：既不能超出显示器工作区，也不能被挂件窗口自身裁掉。
-        // 两个约束换算到窗口逻辑坐标后取交集，交集为空（挂件被贴边切掉大半）时以窗口为准。
-        const localMinX = (monitor.workArea.position.x + 4 * scale - position.x) / scale;
-        const localMaxX =
-          (monitor.workArea.position.x +
-            monitor.workArea.size.width -
-            (CONTEXT_MENU_WIDTH + 4) * scale -
-            position.x) /
-          scale;
-        const localMinY = (monitor.workArea.position.y + 4 * scale - position.y) / scale;
-        const localMaxY =
-          (monitor.workArea.position.y +
-            monitor.workArea.size.height -
-            (CONTEXT_MENU_HEIGHT + 4) * scale -
-            position.y) /
-          scale;
-        const intersect = (
-          windowRange: [number, number],
-          monitorRange: [number, number],
-        ): [number, number] =>
-          windowRange[0] > monitorRange[1] || monitorRange[0] > windowRange[1]
-            ? windowRange
-            : [Math.max(windowRange[0], monitorRange[0]), Math.min(windowRange[1], monitorRange[1])];
-        const [minX, maxX] = intersect(
-          [4, Math.max(4, window.innerWidth - CONTEXT_MENU_WIDTH - 4)],
-          [localMinX, localMaxX],
-        );
-        const [minY, maxY] = intersect(
-          [4, Math.max(4, window.innerHeight - CONTEXT_MENU_HEIGHT - 4)],
-          [localMinY, localMaxY],
-        );
-        setCtxMenu({
-          x: Math.max(minX, Math.min(event.clientX, maxX)),
-          y: Math.max(minY, Math.min(event.clientY, maxY)),
-        });
-      })
-      .catch(() => {
-        /* 非 Tauri 环境保留窗口内回退位置 */
-      });
+    beginInteraction();
+    setInputOpen(false); inputOpenRef.current = false;
+    setCtxMenu({ x: event.clientX, y: event.clientY });
   };
-
-  // 菜单高度随内容与角色缩放浮动，渲染后按实测尺寸再收一次窗口边界，
-  // 确保最下面的「退出栖灵」不会被挂件窗口裁掉。
-  useLayoutEffect(() => {
-    if (!ctxMenu) return;
-    const el = ctxMenuRef.current;
-    if (!el) return;
-    const width = el.offsetWidth || CONTEXT_MENU_WIDTH;
-    const height = el.offsetHeight || CONTEXT_MENU_HEIGHT;
-    const x = Math.max(4, Math.min(ctxMenu.x, Math.max(4, window.innerWidth - width - 4)));
-    const y = Math.max(4, Math.min(ctxMenu.y, Math.max(4, window.innerHeight - height - 4)));
-    if (x !== ctxMenu.x || y !== ctxMenu.y) setCtxMenu({ x, y });
-  }, [ctxMenu]);
 
   // 注意：胶囊整体受下方 `{voiceEnabled && …}` 门禁保护，语音总开关关闭时**不渲染**。
   // 因此这里的分支无需再判 voiceEnabled（原「无 / 语音未配置」是不可达死代码，已移除）。
@@ -2028,12 +2049,59 @@ export default function Widget() {
   // 只看服务端 state 会踩两个坑：/api/voice/synthesize 只发 conversation.response
   // 不发结束事件（状态卡在 speaking）；chat 侧的 completed 又早于音频播完。
   const activeTrigger = speaking ? "speaking" : triggerFor(state, emotion);
-  const animalStageTrigger =
-    animalMobility.gait || animalMobility.phase !== "home" ? "idle" : activeTrigger;
+  const animalStageTrigger = inputOpen
+    ? quietTriggerForInput(activeTrigger, true)
+    : animalMobility.gait || animalMobility.phase !== "home"
+      ? "idle"
+      : activeTrigger;
   const activeSpriteSheet =
     spritesheets.find((sheet) => sheet.state_name === activeTrigger) ??
     spritesheets.find((sheet) => sheet.state_name === state) ??
     null;
+
+  // 仅开发态的状态调试入口：只挂 window 对象，不渲染 DOM，不参与命中区/穿透计算。
+  // handler 每次渲染刷新，effect 只挂载一次，避免闭包拿到旧 state/emotion。
+  debugHandlersRef.current = {
+    trigger: (name) => {
+      if (!isQilingDebugState(name)) return stateRef.current;
+      const effect = debugStateEffect(name);
+      if (effect.widgetState) setState(effect.widgetState);
+      if (effect.emotion) applyEmotion(effect.emotion);
+      playTrigger(effect.trigger);
+      if (effect.oneShot) {
+        vrmOneShotFeedback(effect.oneShot);
+        animalOneShotFeedback(effect.oneShot);
+      }
+      return effect.widgetState ?? stateRef.current;
+    },
+    reset: () => {
+      setState(DEBUG_RESET_EFFECT.widgetState);
+      applyEmotion(DEBUG_RESET_EFFECT.emotion);
+      playTrigger(DEBUG_RESET_EFFECT.trigger);
+      return DEBUG_RESET_EFFECT.widgetState;
+    },
+  };
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    window.__qilingDebug = {
+      states: QILING_DEBUG_STATES,
+      trigger: (name) => {
+        const next = debugHandlersRef.current.trigger(name);
+        console.info("[qiling-debug] trigger", name, "→", next);
+        return next;
+      },
+      reset: () => {
+        const next = debugHandlersRef.current.reset();
+        console.info("[qiling-debug] reset →", next);
+        return next;
+      },
+      current: () => stateRef.current,
+    };
+    return () => {
+      delete window.__qilingDebug;
+    };
+  }, []);
 
   return (
     <div
@@ -2055,50 +2123,17 @@ export default function Widget() {
       data-input-open={inputOpen ? "1" : "0"}
       data-hidden-edge={preferences.hiddenEdge === "top" ? "top" : undefined}
     >
-      {inputOpen && (
-        <div className="composer" data-no-drag ref={composerRef}>
-          <input
-            ref={inputRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onBlur={() => {
-              window.setTimeout(() => {
-                if (!composerRef.current?.contains(document.activeElement)) {
-                  closeComposer();
-                }
-              }, 0);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                handleSend();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                closeComposer();
-              }
-            }}
-            placeholder="输入短消息…"
-            aria-label="输入短消息"
-          />
-          <button
-            className="send-button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={handleSend}
-            disabled={!connected || busy || !input.trim()}
-          >
-            发送
-          </button>
-        </div>
-      )}
-
       <div
         className="stage"
         ref={stageRef}
         data-active={active ? "1" : "0"}
         style={{ "--mascot-size": `${MASCOT_BASE_SIZE * preferences.scale}px` } as CSSProperties}
-        title="点击激活（播报中点击打断）· 双击打开主界面 · 按住拖动 · 右键菜单"
+        title="点击反馈（播报中打断）· 双击打开主界面 · 按住拖动 · 右键菜单输入"
         onPointerDown={startStageDrag}
-        onMouseEnter={() => playTrigger("hover")}
+        onMouseEnter={() => {
+          if (inputOpenRef.current) return;
+          playTrigger("hover");
+        }}
         onMouseLeave={() => {
           if (state === "idle") applyEmotion("neutral");
         }}
@@ -2109,6 +2144,11 @@ export default function Widget() {
           if (clickSuppressed()) {
             event.preventDefault();
             event.stopPropagation();
+            return;
+          }
+          // 输入态点舞台 = 关闭输入框；草稿留在 composer 组件状态里，且不触发 click 动作。
+          if (inputOpenRef.current) {
+            closeComposer();
             return;
           }
           playTrigger("click");
@@ -2131,6 +2171,10 @@ export default function Widget() {
           if (clickSuppressed()) {
             event.preventDefault();
             event.stopPropagation();
+            return;
+          }
+          if (inputOpenRef.current) {
+            closeComposer();
             return;
           }
           void openMainUiManual("chat");
@@ -2200,7 +2244,8 @@ export default function Widget() {
                 oneShot={animalOneShot}
                 onContentBox={handleVrmContentBox}
                 gait={animalMobility.gait}
-                facing={animalMobility.facing}
+                facing={stageFacingForInput(animalMobility.facing, inputOpen)}
+                inputOpen={inputOpen}
                 mobilityPhase={animalMobility.phase}
                 review={MOTION_REVIEW_ENABLED && motionReview}
                 onReviewClip={MOTION_REVIEW_ENABLED ? setReviewClip : undefined}
@@ -2284,6 +2329,7 @@ export default function Widget() {
         <div 
           className="hover-zone hover-zone-head"
           onMouseEnter={() => {
+            if (inputOpenRef.current) return;
             playTrigger("hover");
             showBrief("❤", 1200);
           }}
@@ -2292,6 +2338,7 @@ export default function Widget() {
         <div 
           className="hover-zone hover-zone-body"
           onMouseEnter={() => {
+            if (inputOpenRef.current) return;
             playTrigger("hover");
             showBrief("...", 1000);
           }}
@@ -2340,66 +2387,7 @@ export default function Widget() {
           </button>
         )}
       </div>
-      {/* 右键菜单 */}
-      {ctxMenu && (
-        <div
-          className="ctx-menu"
-          ref={ctxMenuRef}
-          style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          data-no-drag
-        >
-          <button
-            onClick={() => {
-              setCtxMenu(null);
-              void openMainUiManual("chat");
-            }}
-          >
-            打开主界面
-          </button>
-          <button
-            className="ctx-toggle"
-            onClick={toggleAutoHide}
-          >
-            {preferences.autoHide ? "✓ 靠近边缘自动隐藏" : "靠近边缘自动隐藏"}
-          </button>
-          {MOTION_REVIEW_ENABLED && (
-            <button
-              className="ctx-toggle"
-              onClick={() => {
-                setMotionReview((on) => !on);
-                setReviewClip(null);
-                setCtxMenu(null);
-              }}
-            >
-              {motionReview ? "✓ 动作检阅（逐个播放全部动作）" : "动作检阅（逐个播放全部动作）"}
-            </button>
-          )}
-          <div className="ctx-range">
-            <label htmlFor="widget-scale">
-              <span>角色大小</span>
-              <span>{Math.round(preferences.scale * 100)}%</span>
-            </label>
-            <input
-              id="widget-scale"
-              type="range"
-              min={WIDGET_SCALE_MIN}
-              max={WIDGET_SCALE_MAX}
-              step="0.05"
-              value={preferences.scale}
-              onChange={(event) => changeScale(Number(event.target.value))}
-            />
-          </div>
-          <button
-            className="ctx-danger"
-            onClick={() => {
-              setCtxMenu(null);
-              void invoke("quit_app");
-            }}
-          >
-            退出栖灵
-          </button>
-        </div>
-      )}
+
     </div>
   );
 }

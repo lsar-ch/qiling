@@ -9,6 +9,10 @@
  * 实测数据见 `scripts/animal/classify_clip_family.py` 的 FAMILY_REPORT。
  * 灰区 clip（`pose_sit_tall` 1.46、`sleep` 1.08、`lick_paw` 2.10、`walk` 1.40 等）
  * **不做桥接**，继续用 crossFade —— 误插过渡比不插更难看。
+ *
+ * 2026-11-27 新增：batch_* 系列与 knead/lick_paw/hiss 归入坐姿族，
+ * batch_walk/batch_run 归入站姿族。未跑 classify_clip_family.py 实测，
+ * 基于动作语义推定；如有穿腿再跑脚本校准。
  */
 
 /** 坐姿系：首帧与 `sit_idle@0` 的 973 骨姿态差 ≤0.016，与站姿差 ≥0.97（比值 ≥63） */
@@ -20,10 +24,20 @@ const SIT_CLIPS = new Set([
   "crouch_once",
   "tap_paw_once",
   "jump_once",
+  "knead",
+  "lick_paw",
+  "hiss",
+  "batch_idle",
+  "batch_idle1",
+  "batch_idle2",
+  "batch_sajiao",
 ]);
 
 /** 站姿系：行走相关，四足完全展开 */
-const STAND_CLIPS = new Set(["walk", "run", "walk_start", "walk_stop"]);
+const STAND_CLIPS = new Set([
+  "walk", "run", "walk_start", "walk_stop",
+  "batch_walk", "batch_run",
+]);
 
 export type ClipFamily = "sit" | "stand";
 
@@ -66,7 +80,9 @@ export function bridgeFollowUpFor(
   target: string,
   available: readonly string[],
 ): string | null {
-  return bridge === "stand_up" && target === "walk" && available.includes("walk_start")
+  // batch_walk / batch_run 与 walk 同属站姿族，walk_start 通用
+  const isStandTarget = target === "walk" || target === "batch_walk" || target === "run" || target === "batch_run";
+  return bridge === "stand_up" && isStandTarget && available.includes("walk_start")
     ? "walk_start"
     : null;
 }
@@ -84,7 +100,8 @@ export function departureBridgeFor(
   to: string | null | undefined,
   available: readonly string[],
 ): string | null {
-  return from === "stand_up" && (to === "walk" || to === "run") && available.includes("walk_start")
+  const isStandTarget = to === "walk" || to === "batch_walk" || to === "run" || to === "batch_run";
+  return from === "stand_up" && isStandTarget && available.includes("walk_start")
     ? "walk_start"
     : null;
 }

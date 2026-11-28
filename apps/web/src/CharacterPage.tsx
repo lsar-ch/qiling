@@ -155,7 +155,7 @@ function CardSection({
   return (
     <section className={cardCls}>
       <div className="flex items-center justify-between gap-2.5">
-        <h3 className="text-sm font-semibold text-ink">{title}</h3>
+        <h3 className="card-title text-sm font-semibold text-ink">{title}</h3>
         {badge ? <span className="rounded-full px-2 py-0.5 bg-line-subtle text-[11px] text-muted whitespace-nowrap">{badge}</span> : null}
       </div>
       {children}
@@ -533,7 +533,7 @@ export default function CharacterPage() {
         {/* 左栏：角色库列表 */}
         <div className="flex flex-col gap-2.5 min-w-0">
           <div className="flex items-center justify-between gap-2.5 min-w-0">
-            <h3 className="text-sm font-semibold text-ink">角色库</h3>
+            <h3 className="card-title text-sm font-semibold text-ink">角色库</h3>
             <button className="text-brand text-xs hover:underline whitespace-nowrap" type="button" onClick={() => void createNewPersona()}>
               新建角色卡
             </button>
@@ -611,7 +611,7 @@ export default function CharacterPage() {
                 <div className="flex items-center gap-3 min-w-0">
                   <PersonaAvatar persona={draft} className="w-11 h-11 rounded-full text-lg" />
                   <div className="flex flex-col gap-0.5 min-w-0">
-                    <h3 className="text-base font-semibold text-ink break-words">{draft.name || "未命名角色"}</h3>
+                    <h3 className="card-title text-base font-semibold text-ink break-words">{draft.name || "未命名角色"}</h3>
                     {draft.description ? <p className="text-xs text-muted break-words">{draft.description}</p> : null}
                   </div>
                 </div>

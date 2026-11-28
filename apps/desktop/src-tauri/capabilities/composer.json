@@ -1,0 +1,6 @@
+{
+  "identifier": "composer",
+  "description": "Local activatable interaction window; no business runtime or arbitrary window controls",
+  "windows": ["composer"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "allow-composer-client"]
+}

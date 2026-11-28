@@ -135,3 +135,33 @@ def test_events_ws_hello() -> None:
             hello = ws.receive_json()
             assert hello["event_type"] == "system.health"
             assert hello["payload"]["message"] == "connected"
+
+
+def test_voice_lease_occupied_does_not_degrade_health() -> None:
+    """正常未过期租约不得把 voice 标成 degraded，health 顶层也不得因此 degraded。"""
+    import time
+
+    settings = load_settings()
+    settings.performance_mode = "balanced"
+    settings.voice_enabled = True
+    settings.stt_provider = "openai_compatible"
+    settings.stt_base_url = "https://example.invalid/v1"
+    settings.stt_api_key = "test-only-stt-key"
+    settings.tts_provider = "openai_compatible"
+    settings.tts_base_url = "https://example.invalid/v1"
+    settings.tts_api_key = "test-only-tts-key"
+    with TestClient(create_app(settings)) as client:
+        lease = client.app.state.voice_lease
+        lease.owner = "test-main-ui"
+        lease.expires_at = time.monotonic() + 60
+        try:
+            body = client.get("/api/health").json()
+            diagnostics = body["diagnostics"]
+            voice = next(item for item in diagnostics if item["name"] == "voice")
+            assert voice["status"] == "ok"
+            assert voice["error_code"] is None
+            assert "租约持有中" in voice["detail"]
+            assert "voice_lease_occupied" not in json.dumps(body, ensure_ascii=False)
+        finally:
+            lease.owner = None
+            lease.expires_at = 0.0

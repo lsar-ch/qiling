@@ -3,7 +3,7 @@ import { fetchHealth, type HealthResponse } from "./api";
 
 const CARD_CLS =
   "rounded-lg border border-line bg-surface shadow-card p-4 flex flex-col gap-3 min-w-0";
-const TITLE_CLS = "text-sm font-semibold text-ink";
+const TITLE_CLS = "card-title text-sm font-semibold text-ink";
 const BODY_CLS = "text-xs text-muted leading-relaxed";
 
 const PERF_ZH: Record<HealthResponse["performance_mode"], string> = {

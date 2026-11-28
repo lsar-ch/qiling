@@ -26,7 +26,7 @@ describe("clip family", () => {
   });
 
   it("灰区与未列举的 clip 一律不判定", () => {
-    for (const clip of ["pose_sit_tall", "sleep", "lick_paw", "idle", "sit_down", "stand_up", "", null, undefined]) {
+    for (const clip of ["pose_sit_tall", "sleep", "idle", "stretch", "sit_down", "stand_up", "", null, undefined]) {
       expect(clipFamily(clip)).toBeNull();
     }
   });
@@ -68,7 +68,7 @@ describe("bridge follow-up", () => {
   });
 
   it("其他目标和缺失 walk_start 的旧资产不增加阶段", () => {
-    expect(bridgeFollowUpFor("stand_up", "run", [...AVAILABLE, "walk_start"])).toBeNull();
+    expect(bridgeFollowUpFor("stand_up", "run", [...AVAILABLE, "walk_start"])).toBe("walk_start");
     expect(bridgeFollowUpFor("stand_up", "walk", AVAILABLE)).toBeNull();
   });
 });

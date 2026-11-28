@@ -118,7 +118,7 @@ function ProjectNodeCard({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="text-[10px] font-medium text-muted">{KIND_LABEL[node.kind]}</div>
-          <h3 className="mt-1 text-sm font-semibold text-ink break-words">{node.title}</h3>
+          <h3 className="mt-1 card-title text-sm font-semibold text-ink break-words">{node.title}</h3>
         </div>
         <span className="shrink-0 rounded-full bg-surface/70 px-2 py-0.5 text-[10px] text-muted">
           {STATUS_LABEL[node.status]}
@@ -580,7 +580,7 @@ export default function ProjectNodesPage({
 
       {!project && (
         <section className="rounded-lg border border-dashed border-line bg-surface px-4 py-12 text-center shadow-card">
-          <h2 className="text-sm font-semibold text-ink">还没有打开项目</h2>
+          <h2 className="card-title text-sm font-semibold text-ink">还没有打开项目</h2>
           <p className="mt-1 text-xs text-muted">输入项目目录后，这里会集中显示项目对话、节点、任务和产物。</p>
         </section>
       )}
@@ -602,7 +602,7 @@ export default function ProjectNodesPage({
           </div>
           <section className="rounded-lg border border-line bg-surface p-4 shadow-card">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-ink">当前进度</h2>
+              <h2 className="card-title text-sm font-semibold text-ink">当前进度</h2>
               <span className="text-xs text-muted">
                 {completedCount}/{nodes.length} 已完成
                 {blockedCount > 0 && <b className="ml-2 text-bad">{blockedCount} 项阻塞</b>}
@@ -631,7 +631,7 @@ export default function ProjectNodesPage({
           </section>
           <div className="grid gap-4 lg:grid-cols-2">
             <section className="rounded-lg border border-line bg-surface p-4 shadow-card">
-              <div className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold text-ink">项目待办</h2><span className="text-xs text-muted">{todos.filter((item) => item.status === "pending").length} 未完成</span></div>
+              <div className="flex items-center justify-between gap-2"><h2 className="card-title text-sm font-semibold text-ink">项目待办</h2><span className="text-xs text-muted">{todos.filter((item) => item.status === "pending").length} 未完成</span></div>
               <form className="mt-3 flex gap-2" onSubmit={(event) => { event.preventDefault(); void addTodo(); }}>
                 <input className="min-w-0 flex-1 rounded-md border border-line px-3 py-2 text-sm" value={todoTitle} onChange={(event) => setTodoTitle(event.target.value)} placeholder="添加项目待办" aria-label="添加项目待办" />
                 <button className="rounded-md bg-brand px-3 text-sm font-medium text-onbrand disabled:opacity-50" disabled={!todoTitle.trim()}>添加</button>
@@ -646,7 +646,7 @@ export default function ProjectNodesPage({
               </ul>
             </section>
             <section className="rounded-lg border border-line bg-surface p-4 shadow-card">
-              <h2 className="text-sm font-semibold text-ink">项目便签</h2>
+              <h2 className="card-title text-sm font-semibold text-ink">项目便签</h2>
               <form className="mt-3 flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void addNote(); }}>
                 <input className="min-w-0 rounded-md border border-line px-3 py-2 text-sm" value={noteTitle} onChange={(event) => setNoteTitle(event.target.value)} placeholder="便签标题" aria-label="项目便签标题" />
                 <textarea className="min-h-16 resize-y rounded-md border border-line px-3 py-2 text-sm" value={noteContent} onChange={(event) => setNoteContent(event.target.value)} placeholder="记录项目要点" aria-label="项目便签内容" />
@@ -659,7 +659,7 @@ export default function ProjectNodesPage({
             </section>
           </div>
           <section className="border-t border-line-subtle pt-3">
-            <h2 className="text-sm font-semibold text-ink">工作台入口</h2>
+            <h2 className="card-title text-sm font-semibold text-ink">工作台入口</h2>
             <form className="mt-2 flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); void saveWorkbenchItem(); }}>
               <input className="min-w-32 flex-1 rounded-md border border-line px-3 py-2 text-sm" value={itemTitle} onChange={(event) => setItemTitle(event.target.value)} placeholder="入口名称" aria-label="入口名称" />
               <input className="min-w-48 flex-[2] rounded-md border border-line px-3 py-2 text-sm" value={itemUrl} onChange={(event) => setItemUrl(event.target.value)} placeholder="https://example.com" aria-label="入口网址" type="url" />
@@ -684,7 +684,7 @@ export default function ProjectNodesPage({
       {tab === "conversations" && project && (
         <section className="rounded-lg border border-line bg-surface p-4 shadow-card">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-ink">项目对话</h2>
+            <h2 className="card-title text-sm font-semibold text-ink">项目对话</h2>
             {onOpenChat && <button className="text-xs text-brand hover:underline" onClick={onOpenChat}>进入对话</button>}
           </div>
           <div className="mt-3 flex flex-col gap-2">
@@ -700,7 +700,7 @@ export default function ProjectNodesPage({
 
       {tab === "tasks" && project && (
         <section className="rounded-lg border border-line bg-surface p-4 shadow-card">
-          <h2 className="text-sm font-semibold text-ink">项目任务</h2>
+          <h2 className="card-title text-sm font-semibold text-ink">项目任务</h2>
           <form className="mt-3 flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); void submitProjectTask(); }}>
             <input className="min-w-0 flex-1 rounded-md border border-line px-3 py-2 text-sm" value={taskInput} onChange={(event) => setTaskInput(event.target.value)} placeholder="描述要在此项目中完成的工作" aria-label="项目任务描述" />
             <button className="rounded-md bg-brand px-3 py-2 text-sm font-medium text-onbrand disabled:opacity-50" disabled={!taskInput.trim()}>创建任务</button>
@@ -764,7 +764,7 @@ export default function ProjectNodesPage({
 
       {tab === "files" && project && (
         <section className="rounded-lg border border-line bg-surface p-4 shadow-card">
-          <h2 className="text-sm font-semibold text-ink">项目产物</h2>
+          <h2 className="card-title text-sm font-semibold text-ink">项目产物</h2>
           <div className="mt-3 flex flex-col gap-2">
             {artifacts.length === 0 ? <p className="text-sm text-muted">暂无关联文件。任务完成后可从项目节点关联产物。</p> : artifacts.map((path) => (
               <code key={path} className="rounded-lg bg-surface-secondary px-3 py-2 text-xs text-ink break-all">{path}</code>
@@ -778,7 +778,7 @@ export default function ProjectNodesPage({
         <section className="min-w-0 rounded-lg border border-line bg-surface p-4 shadow-card">
           <div className="mb-3 flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold text-ink">项目进度</h2>
+              <h2 className="card-title text-sm font-semibold text-ink">项目进度</h2>
               <p className="mt-0.5 text-xs text-muted">{nodes.length} 个节点 · {view === "flow" ? "阶段与依赖主视图" : "项目拆解辅助视图"}</p>
             </div>
             <div className="flex items-center gap-3">
@@ -797,7 +797,7 @@ export default function ProjectNodesPage({
         <section className="rounded-lg border border-line bg-surface p-4 shadow-card">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold text-ink">{editingId ? "编辑节点" : "新增节点"}</h2>
+              <h2 className="card-title text-sm font-semibold text-ink">{editingId ? "编辑节点" : "新增节点"}</h2>
               <p className="mt-1 text-xs leading-relaxed text-muted">
                 {editingId ? "修改后保存，状态流转会同步到流程图。" : "流程图和树状图共用同一份节点数据。"}
               </p>

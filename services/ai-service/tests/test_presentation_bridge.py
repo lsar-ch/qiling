@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import yaml
@@ -111,3 +112,92 @@ def test_build_reads_presentation_without_event_history(tmp_path: Path) -> None:
     assert presentation.persona_id == "pet"
     assert presentation.asset == {"glb_path": "model.glb"}
     assert bridge.build("missing") is None
+
+
+def test_animal_motion_json_overrides_stale_yaml_idle_cycle_and_actions(
+    tmp_path: Path,
+) -> None:
+    """动作编排以 animal-motion.json 为准，旧 YAML 不得在运行时反向覆盖。"""
+    personas_dir = tmp_path / "personas"
+    assets_dir = tmp_path / "assets"
+    personas_dir.mkdir()
+    (assets_dir / "pet").mkdir(parents=True)
+    (personas_dir / "pet.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "id": "pet",
+                "name": "动物",
+                "kind": "cat",
+                "glb": "model.glb",
+                "presentation": {
+                    "style": "animal",
+                    "animal": {
+                        "model": "model.glb",
+                        "motionSet": "cat_clean_v2",
+                        "idleCycle": ["batch_walk", "batch_sajiao"],
+                        "actions": {"idle": [{"clip": "walk"}]},
+                    },
+                },
+            },
+            allow_unicode=True,
+        ),
+        encoding="utf-8",
+    )
+    quiet_cycle = ["sit_idle", "head_look", "think_sit"]
+    motion = {
+        "schemaVersion": 1,
+        "motionSet": "cat_clean_v3",
+        "idleCycle": quiet_cycle + ["batch_walk", "batch_run", "batch_sajiao"],
+        "actions": {"idle": [{"clip": "sit_idle"}], "project": [{"clip": "batch_walk"}]},
+        "fallbacks": {"idle": ["batch_idle", "idle"]},
+    }
+    (assets_dir / "pet" / "animal-motion.json").write_text(
+        json.dumps(motion, ensure_ascii=False), encoding="utf-8"
+    )
+
+    pres = PresentationBridge(personas_dir, assets_dir=assets_dir).build("pet")
+
+    assert pres is not None
+    assert pres.animal is not None
+    assert pres.animal["idleCycle"] == quiet_cycle
+    assert pres.animal["actions"] == motion["actions"]
+    assert pres.animal["fallbacks"] == motion["fallbacks"]
+    assert pres.animal["motionSet"] == "cat_clean_v3"
+    # 非编排字段仍从 YAML 保留，避免角色卡里的过渡参数丢失。
+    assert pres.animal["model"] == "model.glb"
+
+
+def test_repository_persona_yaml_and_asset_json_are_synced() -> None:
+    """正式角色的 YAML 与资产 JSON 必须指向同一份安静待命清单。"""
+    repo_root = Path(__file__).resolve().parents[3]
+    raw = yaml.safe_load(
+        (repo_root / "config" / "personas" / "pet_cat_walk_test.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    motion = json.loads(
+        (
+            repo_root
+            / "data"
+            / "persona-assets"
+            / "pet_cat_walk_test"
+            / "animal-motion.json"
+        ).read_text(encoding="utf-8")
+    )
+    animal_yaml = raw["presentation"]["animal"]
+
+    assert animal_yaml["idleCycle"] == motion["idleCycle"]
+    assert animal_yaml["motionSet"] == motion["motionSet"]
+    assert "actions" not in animal_yaml
+    assert "fallbacks" not in animal_yaml
+    for banned in ("batch_walk", "batch_run", "batch_sajiao"):
+        assert banned not in animal_yaml["idleCycle"]
+        assert banned not in motion["idleCycle"]
+
+    pres = PresentationBridge(repo_root / "config" / "personas").build(
+        "pet_cat_walk_test"
+    )
+    assert pres is not None
+    assert pres.animal is not None
+    assert pres.animal["idleCycle"] == motion["idleCycle"]
+    assert pres.animal["actions"] == motion["actions"]
