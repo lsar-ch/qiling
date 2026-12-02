@@ -101,7 +101,7 @@ describe("已跟踪动作契约夹具", () => {
     }
   });
 
-  it("契约清单覆盖 39 条 clip", () => {
-    expect(clips).toHaveLength(39);
+  it("契约清单覆盖 22 条 clip", () => {
+    expect(clips).toHaveLength(22);
   });
 });

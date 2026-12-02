@@ -5,38 +5,190 @@
     "sit_idle",
     "head_look",
     "think_sit",
-    "speak_sit",
-    "pose_sit_tall",
     "lick_paw",
     "idle_tail",
     "knead",
-    "sleep",
-    "pose_sleep_curl"
+    "idle",
+    "batch_idle"
   ],
   "actions": {
-    "idle": [{ "clip": "sit_idle", "weight": 1, "loop": true }],
-    "listening": [{ "clip": "head_look", "weight": 1, "loop": true }],
-    "thinking": [{ "clip": "think_sit", "weight": 1, "loop": true }],
-    "speaking": [{ "clip": "speak_sit", "weight": 1, "loop": true }],
-    "executing": [{ "clip": "walk", "weight": 1, "loop": true }],
-    "awaiting_approval": [{ "clip": "pose_sit_tall", "weight": 1, "loop": true }],
-    "success": [{ "clip": "jump_once", "repeat": 1, "weight": 1 }],
-    "error": [{ "clip": "crouch_once", "repeat": 1, "weight": 1 }],
-    "click": [{ "clip": "tap_paw_once", "repeat": 1, "weight": 1 }],
-    "project": [{ "clip": "walk", "weight": 1, "loop": true }],
-    "hover": [{ "clip": "head_look", "repeat": 1, "weight": 1 }]
+    "idle": [
+      {
+        "clip": "sit_down",
+        "repeat": 1,
+        "weight": 1
+      },
+      {
+        "clip": "head_look",
+        "weight": 1,
+        "loop": true
+      }
+    ],
+    "listening": [
+      {
+        "clip": "idle",
+        "weight": 1,
+        "loop": true
+      },
+      {
+        "clip": "idle_tail",
+        "weight": 1,
+        "loop": true
+      },
+      {
+        "clip": "sit_idle",
+        "weight": 1,
+        "loop": true
+      },
+      {
+        "clip": "batch_idle",
+        "weight": 1,
+        "loop": true
+      }
+    ],
+    "thinking": [
+      {
+        "clip": "knead",
+        "weight": 1,
+        "loop": true
+      }
+    ],
+    "speaking": [
+      {
+        "clip": "speak_sit",
+        "weight": 1,
+        "loop": true
+      },
+      {
+        "clip": "shake",
+        "weight": 1,
+        "loop": true
+      }
+    ],
+    "executing": [
+      {
+        "clip": "batch_idle2",
+        "weight": 1,
+        "loop": true
+      }
+    ],
+    "awaiting_approval": [
+      {
+        "clip": "tap_paw_once",
+        "repeat": 1,
+        "weight": 1
+      }
+    ],
+    "success": [
+      {
+        "clip": "batch_sajiao",
+        "repeat": 1,
+        "weight": 1
+      }
+    ],
+    "error": [
+      {
+        "clip": "batch_idle1",
+        "repeat": 1,
+        "weight": 1
+      }
+    ],
+    "click": [
+      {
+        "clip": "stretch",
+        "repeat": 1,
+        "weight": 1
+      },
+      {
+        "clip": "walk_stop",
+        "repeat": 1,
+        "weight": 1
+      }
+    ],
+    "project": [
+      {
+        "clip": "stand_up",
+        "repeat": 1,
+        "weight": 1
+      },
+      {
+        "clip": "walk_start",
+        "repeat": 1,
+        "weight": 1
+      },
+      {
+        "clip": "batch_run",
+        "weight": 1,
+        "loop": true
+      },
+      {
+        "clip": "batch_walk",
+        "weight": 1,
+        "loop": true
+      }
+    ],
+    "hover": [
+      {
+        "clip": "hiss",
+        "repeat": 1,
+        "weight": 1
+      }
+    ]
   },
   "fallbacks": {
-    "idle": ["sit_idle", "pose_sit_tall", "idle_tail", "idle", "pose_neutral"],
-    "listening": ["head_look", "pose_alert", "sit_idle", "idle"],
-    "thinking": ["think_sit", "pose_sit_tall", "sit_idle", "idle"],
-    "speaking": ["speak_sit", "pose_sit_tall", "sit_idle", "idle"],
-    "executing": ["walk", "run"],
-    "project": ["walk", "run"],
-    "awaiting_approval": ["pose_sit_tall", "sit_idle", "pose_neutral"],
-    "success": ["jump_once", "shake", "sit_idle", "idle"],
-    "error": ["crouch_once", "pose_ears_back", "sit_idle", "idle"],
-    "click": ["tap_paw_once", "lick_paw", "sit_idle", "idle"],
-    "hover": ["head_look", "pose_alert", "sit_idle", "idle"]
+    "idle": [
+      "head_look",
+      "sit_idle",
+      "batch_idle",
+      "idle"
+    ],
+    "listening": [
+      "batch_idle",
+      "idle",
+      "sit_idle",
+      "head_look"
+    ],
+    "thinking": [
+      "think_sit",
+      "batch_idle2",
+      "sit_idle"
+    ],
+    "speaking": [
+      "speak_sit",
+      "shake"
+    ],
+    "executing": [
+      "batch_idle2",
+      "knead",
+      "sit_idle"
+    ],
+    "project": [
+      "batch_walk",
+      "batch_run",
+      "walk_start"
+    ],
+    "awaiting_approval": [
+      "tap_paw_once",
+      "sit_idle"
+    ],
+    "success": [
+      "batch_sajiao",
+      "sit_idle"
+    ],
+    "error": [
+      "batch_idle1",
+      "sit_idle"
+    ],
+    "click": [
+      "stretch",
+      "walk_stop",
+      "tap_paw_once",
+      "sit_idle"
+    ],
+    "hover": [
+      "hiss",
+      "head_look",
+      "sit_idle"
+    ]
   }
 }

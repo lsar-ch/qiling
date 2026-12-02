@@ -33,9 +33,10 @@ const IDLE_TAIL_TIME_SCALE = 68 / 86;
 
 export function animalTimeScaleFor(
   clipName: string | null,
-  gait: AnimalGait | null = null,
+  _gait: AnimalGait | null = null,
 ): number {
-  if (gait === "run" && clipName === "walk") return 1.35;
+  // 走跑统一播 batch_walk / batch_run，时间倍率恒为 1；
+  // 不再有「run 没有就回落 walk 并 1.35× 提速」的旧路径。
   return clipName === "idle_tail" ? IDLE_TAIL_TIME_SCALE : 1;
 }
 
@@ -45,7 +46,13 @@ export function animalTimeScaleFor(
  * 倒放会让角色来回折返，看起来没有固定在原地。只有走路的位移是单向前进的。
  */
 export function animalLoopModeFor(name: string, clipName?: string): THREE.AnimationAction["loop"] {
-  if (clipName === "walk" || clipName === "run") return THREE.LoopRepeat;
+  // 走跑路径把 gait 名（"walk"/"run"）当第一个参数传入，也必须循环；
+  // clip 名为 batch_walk / batch_run（以及旧资产残留的 walk/run）同样循环。
+  if (
+    name === "walk" || name === "run"
+    || clipName === "walk" || clipName === "run"
+    || clipName === "batch_walk" || clipName === "batch_run"
+  ) return THREE.LoopRepeat;
   if (!LOOP_TRIGGERS.has(name as ActionTrigger)) return THREE.LoopOnce;
   return THREE.LoopRepeat;
 }
@@ -55,8 +62,8 @@ export function animalLoopModeFor(name: string, clipName?: string): THREE.Animat
  * 而不是永远只播 idle。可由 persona 的 presentation.animal.idleCycle 覆盖。
  */
 const DEFAULT_IDLE_CYCLE = [
-  "idle", "sit_idle", "pose_sit_tall", "lick_paw", "crouch",
-  "sleep", "stretch", "idle_tail", "knead", "pose_sleep_curl",
+  "idle", "sit_idle", "lick_paw",
+  "stretch", "idle_tail", "knead",
 ];
 
 /** 空闲轮播的默认展示时长（ms）；动作检阅模式另有固定 2400ms。 */
@@ -72,19 +79,16 @@ export const IDLE_CYCLE_DWELL_MS = 3800;
 export const SIT_IDLE_DWELL_MARGIN_MS = 450;
 
 /**
- * 空闲轮播中每个 clip 停留多久。
+ * 空闲（及说话）轮播中每个 clip 停留多久。
  *
- * `sit_idle` 必须与整条动作等长：2026-11-12 的 v5 按 v17 原轨迹重建并拉长到
- * 4.8s（左→右落地 → 严格倒放回左 → 放慢的抬尾弹跳）。固定 3800ms 会在抬尾
- * 落地前就切到下一个动作。这里读 GLB 内 clip 的真实 duration 除以 timeScale
- * 得到实播毫秒，再加 SIT_IDLE_DWELL_MARGIN_MS 覆盖 crossFade / 帧率节流；
- * 以后资产再改长度会自动跟随，不用手改常量。其余 clip 维持既定轮播节奏。
+ * 读 GLB 内 clip 的真实 duration 除以 timeScale 得到实播毫秒，再加
+ * SIT_IDLE_DWELL_MARGIN_MS 覆盖 crossFade / 帧率节流。`idle_tail` 仍走
+ * 68/86 的 timeScale。缺 clip 或时长非法时回退 IDLE_CYCLE_DWELL_MS。
  */
 export function idleCycleDwellMs(
   clips: readonly THREE.AnimationClip[],
   clipName: string,
 ): number {
-  if (clipName !== "sit_idle") return IDLE_CYCLE_DWELL_MS;
   const clip = clips.find((item) => selectAnimalClips([item])[0] === clipName);
   if (!clip || !Number.isFinite(clip.duration) || clip.duration <= 0) {
     return IDLE_CYCLE_DWELL_MS;
@@ -131,10 +135,12 @@ interface Rig {
   setReview: (on: boolean) => void;
 }
 
-/** 兼容旧资产：导出名可能带前缀；只有一条 Walking 时映射为 walk。 */
+/** 兼容旧资产：导出名可能带前缀；旧单 clip 预览包的 Walking 映射为 walk。 */
 export function selectAnimalClips(clips: THREE.AnimationClip[]): string[] {
-  if (clips.length === 1 && clips[0].name.toLowerCase().includes("walk")) return ["walk"];
-  return clips.map((clip) => (clip.name.split("|").pop() ?? clip.name).toLowerCase());
+  return clips.map((clip) => {
+    const name = (clip.name.split("|").pop() ?? clip.name).toLowerCase();
+    return name === "walking" ? "walk" : name;
+  });
 }
 
 export default function AnimalStage({
@@ -474,7 +480,9 @@ export default function AnimalStage({
       const stopCurrentLocomotion = (): void => {
         if (!current) return;
         const clipName = selectAnimalClips([current.getClip()])[0];
-        if (clipName !== "walk" && clipName !== "run") return;
+        // 任何位移 clip 都要能停（含 batch_walk / batch_run）；
+        // isLocomotionClip 不含坐姿/过渡，所以这里不会停掉 sit_idle / stand_up。
+        if (!isLocomotionClip(clipName)) return;
         current.fadeOut(0.2);
         current = null;
         currentClipName = null;
@@ -511,7 +519,9 @@ export default function AnimalStage({
       // 这里让 idle 变成一条轮播序列；右键「动作检阅」则按全部 clip 顺序播放。
       let cycleTimer = 0;
       let cycleIndex = 0;
-      let cycleMode: "none" | "idle" | "review" = "none";
+      let idleCycleIndex = 0;
+      let speakingCycleIndex = 0;
+      let cycleMode: "none" | "idle" | "review" | "speaking" = "none";
 
       const stopCycle = (): void => {
         if (cycleTimer) window.clearTimeout(cycleTimer);
@@ -541,17 +551,51 @@ export default function AnimalStage({
         const list = mode === "idle" ? idleCycle : available;
         if (list.length === 0) return;
         cycleMode = mode;
-        cycleIndex = 0;
+        if (mode === "review") cycleIndex = 0;
         const step = (): void => {
           if (disposed || cycleMode !== mode) return;
-          const name = list[cycleIndex % list.length];
+          const index = mode === "idle" ? idleCycleIndex : cycleIndex;
+          const name = list[index % list.length];
           playClipByName(name);
           onReviewClipRef.current?.(mode === "review" ? name : null);
-          cycleIndex += 1;
+          if (mode === "idle") idleCycleIndex += 1;
+          else cycleIndex += 1;
           cycleTimer = window.setTimeout(
             step,
             mode === "review" ? 2400 : idleCycleDwellMs(clips, name),
           );
+        };
+        step();
+      };
+
+      const speakingCycleList = (): string[] => {
+        const animal = presentationRef.current?.animal as unknown as Record<string, unknown> | undefined;
+        const take = (value: unknown): string[] => {
+          const items = Array.isArray(value) ? value : [];
+          return items.flatMap((item) => {
+            if (typeof item === "string" && item.trim()) return [item.trim().toLowerCase()];
+            if (item && typeof item === "object" && "clip" in item) {
+              const clip = (item as { clip?: unknown }).clip;
+              return typeof clip === "string" && clip.trim() ? [clip.trim().toLowerCase()] : [];
+            }
+            return [];
+          }).filter((name) => available.includes(name));
+        };
+        const fromActions = take((animal?.actions as Record<string, unknown> | undefined)?.speaking);
+        if (fromActions.length > 0) return fromActions;
+        return take((animal?.fallbacks as Record<string, unknown> | undefined)?.speaking);
+      };
+
+      const scheduleSpeakingCycle = (): void => {
+        const list = speakingCycleList();
+        if (list.length === 0) return;
+        cycleMode = "speaking";
+        const step = (): void => {
+          if (disposed || cycleMode !== "speaking") return;
+          const clipName = list[speakingCycleIndex % list.length];
+          playClipByName(clipName);
+          speakingCycleIndex += 1;
+          cycleTimer = window.setTimeout(step, idleCycleDwellMs(clips, clipName));
         };
         step();
       };
@@ -592,16 +636,26 @@ export default function AnimalStage({
         // 一半就切走（用户 11-12 反馈「整个摆动加尾巴抬起没有播放完」）。
         // 只有真正要走动 / 播放别的 trigger 时才停轮播。
         const keepIdleCycle =
-          cycleMode === "idle" && name === "idle" && effectiveGait === null;
+          cycleMode === "idle" && (name === "idle" || name === "listening") && effectiveGait === null;
+        const keepSpeakingCycle =
+          cycleMode === "speaking" && name === "speaking" && effectiveGait === null;
         cancelBridge();
-        if (!keepIdleCycle) stopCycle();
-        // 资产已移除 run clip：gait=run 回落 walk（1.35× 提速仍保留）。
-        const gaitName = effectiveGait === "run" && !available.includes("run") ? "walk" : effectiveGait;
-        if (name === "idle" && !gaitName && idleCycle.length > 0) {
+        if (!keepIdleCycle && !keepSpeakingCycle) stopCycle();
+        // 走跑只认 batch_*：gait=walk → batch_walk，gait=run → batch_run。
+        // GLB 里即使还留着旧 walk / run，也不再由 gait 选中；
+        // 找不到 batch_* 时走下方 !clip 的停位移路径，不改播旧 clip。
+        const gaitClip = effectiveGait === "walk" ? "batch_walk"
+          : effectiveGait === "run" ? "batch_run"
+          : null;
+        if ((name === "idle" || name === "listening") && !gaitClip && idleCycle.length > 0) {
           if (!keepIdleCycle) scheduleCycle("idle");
           return;
         }
-        const clipName = gaitName ?? resolve(name);
+        if (name === "speaking" && !gaitClip && speakingCycleList().length > 0) {
+          if (!keepSpeakingCycle) scheduleSpeakingCycle();
+          return;
+        }
+        const clipName = gaitClip ?? resolve(name);
         if (clipName && isLocomotionClip(clipName) && !locomotionAllowed) {
           // 最后一道兜底：任何路径解析出位移 clip 都退回安静坐姿。
           stopCurrentLocomotion();
@@ -631,7 +685,7 @@ export default function AnimalStage({
           current = action;
           currentClipName = clipName;
         };
-        // 起身准备阶段已把 stand_up 独立播完：出发时从站姿末帧经 walk_start 接 walk。
+        // 起身准备阶段已把 stand_up 独立播完：出发时从站姿末帧经 walk_start 接 batch_walk / batch_run。
         // 其余情况沿用坐↔站桥接判定。
         const bridge =
           bridgeClipFor(currentClipName, clipName, available)

@@ -17,6 +17,13 @@ describe("animal loop mode", () => {
     expect(animalLoopModeFor("walk", "walk")).toBe(THREE.LoopRepeat);
   });
 
+  it("batch_walk / batch_run 在 gait 名作第一参数时也必须是 LoopRepeat", () => {
+    expect(animalLoopModeFor("walk", "batch_walk")).toBe(THREE.LoopRepeat);
+    expect(animalLoopModeFor("run", "batch_run")).toBe(THREE.LoopRepeat);
+    expect(animalLoopModeFor("executing", "batch_walk")).toBe(THREE.LoopRepeat);
+    expect(animalLoopModeFor("executing", "batch_run")).toBe(THREE.LoopRepeat);
+  });
+
   it("one-shot 动作只播一次", () => {
     expect(animalLoopModeFor("success", "jump")).toBe(THREE.LoopOnce);
   });
@@ -31,7 +38,13 @@ describe("animal loop mode", () => {
   it("只放慢 idle_tail 以匹配 Blender 24fps 下的 86 帧周期", () => {
     expect(animalTimeScaleFor("idle_tail")).toBeCloseTo(68 / 86);
     expect(animalTimeScaleFor("sit_idle")).toBe(1);
-    expect(animalTimeScaleFor("walk", "run")).toBe(1.35);
+    // 走跑统一播 batch_*，gait=run 不再回落 walk 提速
+    expect(animalTimeScaleFor("walk", "run")).toBe(1);
+  });
+
+  it("batch_walk / batch_run 在 gait 名路径下 timeScale 均为 1", () => {
+    expect(animalTimeScaleFor("batch_walk", "walk")).toBe(1);
+    expect(animalTimeScaleFor("batch_run", "run")).toBe(1);
   });
 });
 
@@ -47,10 +60,15 @@ describe("idle 轮播展示时长", () => {
     expect(idleCycleDwellMs(clips, "sit_idle")).toBeGreaterThan(IDLE_CYCLE_DWELL_MS);
   });
 
-  it("其余 clip 保持既定轮播节奏，不受 sit_idle 影响", () => {
-    for (const name of ["idle", "idle_tail", "sleep", "walk"]) {
-      expect(idleCycleDwellMs(clips, name)).toBe(IDLE_CYCLE_DWELL_MS);
-    }
+  it("其余 clip 按自身时长加余量停留，缺资产时回退默认时长", () => {
+    expect(idleCycleDwellMs(clips, "idle")).toBe(
+      Math.max(1, Math.ceil((5.2917 / 1) * 1000)) + SIT_IDLE_DWELL_MARGIN_MS,
+    );
+    expect(idleCycleDwellMs(clips, "idle_tail")).toBe(
+      Math.max(1, Math.ceil((2.8333 / (68 / 86)) * 1000)) + SIT_IDLE_DWELL_MARGIN_MS,
+    );
+    expect(idleCycleDwellMs(clips, "sleep")).toBe(IDLE_CYCLE_DWELL_MS);
+    expect(idleCycleDwellMs(clips, "walk")).toBe(IDLE_CYCLE_DWELL_MS);
   });
 
   it("缺 clip 或时长非法时安全回退到默认展示时长", () => {

@@ -34,13 +34,11 @@ presentation:
     - sit_idle
     - head_look
     - think_sit
-    - speak_sit
-    - pose_sit_tall
     - lick_paw
     - idle_tail
     - knead
-    - sleep
-    - pose_sleep_curl
+    - idle
+    - batch_idle
   animations:
     idle_action_interval_ms: 8000
     transition_ms: 300
